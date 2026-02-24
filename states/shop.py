@@ -30,7 +30,7 @@ class ShopState:
                 self.index = 0
             pygame.time.wait(120)
 
-        if inp["dx"] != 0:
+        if inp["dx"] != 0 or inp.get("tab_left") or inp.get("tab_right"):
             self.tab = "singles" if self.tab == "packs" else "packs"
             self.index = 0
             pygame.time.wait(200)
