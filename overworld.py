@@ -6,7 +6,7 @@ from core.renderer import Fonts, Renderer
 from core.input_handler import InputHandler
 from systems.economy import Economy
 from systems.pack_system import generate_pack
-from systems.map_generator import generate_village_map, generate_npcs, generate_shop_interior
+from systems.map_generator import generate_village_map, generate_npcs, generate_shop_interior, generate_ground_coins
 from systems.save_system import save_game, load_game
 from states.title import TitleState
 from states.overworld_state import OverworldState, Deck
@@ -15,12 +15,14 @@ from states.menu import MenuState
 from states.shop import ShopState
 from states.collection import CollectionState, DeckSelectState, DeckEditState
 from states.tournament import TournamentState, BattleSimState
-from states.trade import NPCChoiceState, TradeState, PackOpeningState
+from states.trade import NPCChoiceState, TradeState, PackOpenState
 from states.match_state import MatchState
 
 
 class Game:
     def __init__(self):
+        # Pre-init mixer before pygame.init() for better audio latency
+        pygame.mixer.pre_init(frequency=44100, size=-16, channels=2, buffer=512)
         pygame.init()
         self.screen = pygame.display.set_mode((SCREEN_WIDTH, SCREEN_HEIGHT))
         pygame.display.set_caption("Kingdom of Games")
@@ -59,6 +61,7 @@ class Game:
         self.map_height = SCREEN_HEIGHT // TILE_SIZE
         self.tile_map = []
         self.npcs = []
+        self.ground_coins = []
         self.is_interior = False
         self.saved_overworld = None
 
@@ -70,6 +73,15 @@ class Game:
         self.current_editing_deck = None
         self.current_interacting_npc = None
         self.trade_cursor = 0
+
+        # Tournament tracking
+        self.tournament_active = False
+        self.tournament_round = 0       # 1-3 during a tournament
+        self.tournament_wins = 0        # wins accumulated this tournament
+        self.tournament_last_result = None   # "win" or "loss" after each round
+        self.tournament_opponents = []  # 3 opponent names for current tournament
+        self.tournament_prize = 0       # prize pool for current tournament
+        self.tournament_won_league = "" # the league the player just won (for display)
 
         self.states = {
             "title": TitleState(self),
@@ -84,7 +96,7 @@ class Game:
             "battle": BattleSimState(self),
             "npc_choice": NPCChoiceState(self),
             "trade": TradeState(self),
-            "pack_opening": PackOpeningState(self),
+            "pack_opening": PackOpenState(self),
             "match": MatchState(self),
         }
 
@@ -123,6 +135,7 @@ class Game:
         self.map_height = SCREEN_HEIGHT // TILE_SIZE
         self.tile_map = generate_village_map(self.map_width, self.map_height, self.asset_mgr.asset_id_map)
         self.npcs = generate_npcs(self.map_width, self.map_height, self.tile_map, self.asset_mgr.asset_id_map)
+        self.ground_coins = generate_ground_coins(self.map_width, self.map_height, self.tile_map)
 
         self.grid_x = self.map_width // 2
         self.grid_y = self.map_height // 2 + 3
@@ -142,12 +155,22 @@ class Game:
         self.current_editing_deck = None
         self.dialogue_callback = None
 
+        # Reset tournament state
+        self.tournament_active = False
+        self.tournament_round = 0
+        self.tournament_wins = 0
+        self.tournament_last_result = None
+        self.tournament_opponents = []
+        self.tournament_prize = 0
+        self.tournament_won_league = ""
+
     def do_load_game(self):
         if load_game(self):
             self.is_interior = False
             self.saved_overworld = None
             self.tile_map = generate_village_map(self.map_width, self.map_height, self.asset_mgr.asset_id_map)
             self.npcs = generate_npcs(self.map_width, self.map_height, self.tile_map, self.asset_mgr.asset_id_map)
+            self.ground_coins = generate_ground_coins(self.map_width, self.map_height, self.tile_map)
             self.pixel_x = self.grid_x * TILE_SIZE
             self.pixel_y = self.grid_y * TILE_SIZE
             self.target_x = self.grid_x
@@ -210,6 +233,15 @@ class Game:
     def enter_arena(self):
         self.state = STATE_TOURNAMENT
 
+    def start_tournament_match(self):
+        """Start the current tournament round as a real match."""
+        opp_idx = self.tournament_round - 1
+        if 0 <= opp_idx < len(self.tournament_opponents):
+            opp_name = self.tournament_opponents[opp_idx]
+        else:
+            opp_name = f"Round {self.tournament_round} Opponent"
+        self.start_match(opp_name=opp_name)
+
     def start_match(self, opp_name=None, is_npc=False, npc_ref=None):
         deck = self.decks[self.active_deck_index] if self.decks else None
         if not deck or not deck.cards:
@@ -221,6 +253,7 @@ class Game:
 
     def start_npc_interaction(self, npc):
         self.current_interacting_npc = npc
+        self.dialogue_callback = None
         self.states["npc_choice"].index = 0
         self.state = STATE_NPC_CHOICE
 

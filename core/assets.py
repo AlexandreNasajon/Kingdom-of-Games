@@ -39,6 +39,7 @@ class AssetManager:
         self._build_id_map()
         self._load_player_anims()
         self._load_card_art()
+        self._generate_missing_card_art()
 
     def _load_sprite(self, name, size=None):
         path = os.path.join("assets", "sprites", f"{name}.png")

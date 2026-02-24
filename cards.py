@@ -5,6 +5,10 @@ from typing import List, Optional, Dict, Tuple, Callable, Any
 from enums import CardType, CardSubtype, Rarity, Phase, StatusEffect, TriggerType, PassiveEffect, ActionType, Zone
 from actions import ChooseOptionAction, Action
 
+def _pidx(game, player):
+    """Return 0 or 1 index of player in game.players list."""
+    return 0 if game.players[0] is player else 1
+
 # --- Core Classes ---
 
 @dataclass
@@ -237,7 +241,7 @@ def eff_sacrifice_gain_resource(amount: int, resource: str):
 
 def eff_static_debuff_enemies(atk_penalty, def_penalty):
     def fn(game, source, controller, **kwargs):
-        opponent = game.players[1 - controller.index]
+        opponent = game.players[1 - _pidx(game, controller)]
         for u in opponent.field_units:
              # This is a one-shot application, intended for Start Turn / Enter triggers
              u.current_attack = max(0, u.current_attack - atk_penalty)
@@ -392,7 +396,7 @@ def eff_protect_allies_while_defending():
 
 def eff_force_sacrifice(count: int):
     def fn(game, source, controller, **kwargs):
-        opponent = game.players[1 - controller.index]
+        opponent = game.players[1 - _pidx(game, controller)]
         candidates = sorted(opponent.field_units, key=lambda u: u.cost)
         sacrificed = 0
         for u in candidates:
@@ -408,15 +412,15 @@ def eff_return_target_hand(target_type="enemy_unit"):
     def fn(game, source, controller, **kwargs):
         targets = []
         if target_type == "enemy_unit":
-            targets = game.players[1 - controller.index].field_units
+            targets = game.players[1 - _pidx(game, controller)].field_units
         elif target_type == "ally_unit":
             targets = [u for u in controller.field_units if u != source]
             
         if targets:
             t = random.choice(targets)
-            if t in game.players[1 - controller.index].field_units:
-                game.players[1 - controller.index].field_units.remove(t)
-                game.players[1 - controller.index].hand.append(t)
+            if t in game.players[1 - _pidx(game, controller)].field_units:
+                game.players[1 - _pidx(game, controller)].field_units.remove(t)
+                game.players[1 - _pidx(game, controller)].hand.append(t)
             elif t in controller.field_units:
                 controller.field_units.remove(t)
                 controller.hand.append(t)
@@ -607,7 +611,7 @@ def eff_x_counters_all_x_life_swing():
             u.counters['power'] = u.counters.get('power', 0) + x
             
         # Enemies
-        opponent = game.players[1 - controller.index]
+        opponent = game.players[1 - _pidx(game, controller)]
         for u in opponent.field_units:
             u.counters['weak'] = u.counters.get('weak', 0) + x
             
@@ -665,7 +669,8 @@ def eff_sacrifice_subtype_reward(subtype, count, reward_type, amount):
                         t.counters['power'] = t.counters.get('power', 0) + amount
             elif reward_type == 'life_swing':
                 controller.life_points += amount
-                game.players[1 - controller.index].life_points -= amount
+                pidx = 0 if game.players[0] is controller else 1
+                game.players[1 - pidx].life_points -= amount
             elif reward_type == 'draw':
                 for _ in range(amount):
                     if controller.deck: controller.hand.append(controller.deck.pop(0))
@@ -678,7 +683,7 @@ def eff_sacrifice_subtype_reward(subtype, count, reward_type, amount):
 
 def eff_opp_discard_sac_lose(d_count=1, s_count=1, l_count=1):
     def fn(game, source, controller, **kwargs):
-        opponent = game.players[1 - controller.index]
+        opponent = game.players[1 - _pidx(game, controller)]
         
         # Discard
         if len(opponent.hand) > 0:
@@ -699,7 +704,7 @@ def eff_opp_discard_sac_lose(d_count=1, s_count=1, l_count=1):
 
 def eff_erase_all_enemies():
     def fn(game, source, controller, **kwargs):
-        opponent = game.players[1 - controller.index]
+        opponent = game.players[1 - _pidx(game, controller)]
         # Erase usually means exile (remove from game). 
         # Here we'll just remove them from field (and maybe not graveyard? "Erase" usually implies gone forever)
         # But for simplicity, let's just clear the field.
@@ -713,20 +718,20 @@ def eff_erase_all_enemies():
 def eff_wrath_and_reanimate():
     def fn(game, source, controller, **kwargs):
         # Destroy all units
-        all_units = controller.field_units + game.players[1 - controller.index].field_units
+        all_units = controller.field_units + game.players[1 - _pidx(game, controller)].field_units
         for u in all_units:
             if u in controller.field_units:
                 controller.field_units.remove(u)
                 controller.graveyard.append(u)
-            elif u in game.players[1 - controller.index].field_units:
-                game.players[1 - controller.index].field_units.remove(u)
-                game.players[1 - controller.index].graveyard.append(u)
+            elif u in game.players[1 - _pidx(game, controller)].field_units:
+                game.players[1 - _pidx(game, controller)].field_units.remove(u)
+                game.players[1 - _pidx(game, controller)].graveyard.append(u)
         
         # Deploy from each graveyard
         eff_deploy_from_graveyard()(game, source, controller, **kwargs)
         # Opponent reanimate? "from each graveyard". Usually means each player deploys one.
         # We need to trigger opponent deploy too.
-        opponent = game.players[1 - controller.index]
+        opponent = game.players[1 - _pidx(game, controller)]
         opp_cands = [c for c in opponent.graveyard if c.card_type == CardType.UNIT]
         if opp_cands:
             c = random.choice(opp_cands)
@@ -779,7 +784,7 @@ def eff_closure_low_resources_reward():
 
 def eff_cleanse_enemies_life_swing():
     def fn(game, source, controller, **kwargs):
-        opponent = game.players[1 - controller.index]
+        opponent = game.players[1 - _pidx(game, controller)]
         count = 0
         for u in opponent.field_units:
             # Remove counters
@@ -796,7 +801,7 @@ def eff_cleanse_enemies_life_swing():
 
 def eff_status_multi_target(count=1, statuses=None):
     def fn(game, source, controller, **kwargs):
-        opponent = game.players[1 - controller.index]
+        opponent = game.players[1 - _pidx(game, controller)]
         targets = opponent.field_units
         if not targets: return
         
@@ -848,7 +853,7 @@ def eff_check_unit_count_action(action_type):
     def fn(game, source, controller, **kwargs):
         n = len(controller.field_units)
         if n >= 10 and 'win' in action_type:
-            game.winner = controller.index
+            game.winner = _pidx(game, controller)
             game.log("WIN_CONDITION_MET", {"reason": "unit_count_10"})
         elif n >= 5 and 'destroy' in action_type:
             eff_destroy_target('enemy_unit')(game, source, controller, **kwargs)
@@ -888,7 +893,7 @@ def eff_graveyard_to_deck_bottom():
 
 def eff_opp_discard_lose(n_discard, n_life):
     def fn(game, source, controller, **kwargs):
-        opp = game.players[1 - controller.index]
+        opp = game.players[1 - _pidx(game, controller)]
         if opp.hand:
             actual = min(len(opp.hand), n_discard)
             discards = random.sample(opp.hand, actual)
@@ -901,7 +906,7 @@ def eff_opp_discard_lose(n_discard, n_life):
 
 def eff_opp_sacrifice_lose(n_sac, n_life):
     def fn(game, source, controller, **kwargs):
-        opp = game.players[1 - controller.index]
+        opp = game.players[1 - _pidx(game, controller)]
         eff_force_sacrifice(n_sac)(game, source, controller, **kwargs)
         opp.life_points -= n_life
         game.log("OPP_SACRIFICE_LOSE", {"sac": n_sac, "lose": n_life})
@@ -921,7 +926,7 @@ def eff_each_player_discard(n):
 
 def eff_status_all_enemies(status):
     def fn(game, source, controller, **kwargs):
-        opp = game.players[1 - controller.index]
+        opp = game.players[1 - _pidx(game, controller)]
         for u in opp.field_units:
             if status not in u.status_effects:
                 u.status_effects.append(status)
@@ -1041,13 +1046,13 @@ def eff_discard_target(n: int = 1, target: str = "self", random_discard: bool = 
         if target == "self":
             players = [controller]
         elif target == "opponent":
-            players = [game.players[1 - controller.index]]
+            players = [game.players[1 - _pidx(game, controller)]]
         elif target == "both":
             players = game.players
         
         for p in players:
             if not p.hand: continue
-            is_random = random_discard or (p.index != controller.index)
+            is_random = random_discard or (p is not controller)
             
             if is_random:
                 count = min(len(p.hand), n)
@@ -1067,7 +1072,7 @@ def eff_discard_target(n: int = 1, target: str = "self", random_discard: bool = 
 
 def eff_damage_target(amount: int):
     def fn(game, source, controller, **kwargs):
-        opponent = game.players[1 - controller.index]
+        opponent = game.players[1 - _pidx(game, controller)]
         opponent.life_points -= amount
         opponent.life_lost_this_turn += amount
         game.log("DAMAGE", {"player": opponent.name, "amount": amount, "source": source.name})
@@ -1076,7 +1081,7 @@ def eff_damage_target(amount: int):
 def eff_damage_target_unit(amount: int):
     def fn(game, source, controller, **kwargs):
         # Simplify: Random enemy unit
-        opponent = game.players[1 - controller.index]
+        opponent = game.players[1 - _pidx(game, controller)]
         if opponent.field_units:
             target = random.choice(opponent.field_units)
             target.damage_taken += amount
@@ -1111,7 +1116,7 @@ def eff_reserve_to_top_deck(count: int = 1):
 
 def eff_send_enemy_top_deck():
     def fn(game, source, controller, **kwargs):
-        opponent = game.players[1 - controller.index]
+        opponent = game.players[1 - _pidx(game, controller)]
         if opponent.field_units:
             target = random.choice(opponent.field_units)
             opponent.field_units.remove(target)
@@ -1178,7 +1183,7 @@ def eff_buff_target(atk, def_val, keywords=None, target="self"):
 
 def eff_add_status_target(status, target_type="enemy_unit"):
     def fn(game, source, controller, **kwargs):
-        opponent = game.players[1 - controller.index]
+        opponent = game.players[1 - _pidx(game, controller)]
         targets = []
         if target_type == "enemy_unit":
             targets = opponent.field_units
@@ -1210,7 +1215,7 @@ def eff_add_counter(counter_type: str, amount: int, target: str = "self", subtyp
         elif target == "all_allies_except_self":
             targets = [u for u in controller.field_units if u != source]
         elif target == "enemy":
-            opponent = game.players[1 - controller.index]
+            opponent = game.players[1 - _pidx(game, controller)]
             if opponent.field_units:
                 targets = [random.choice(opponent.field_units)] 
         
@@ -1317,7 +1322,7 @@ def eff_sacrifice_unit(count: int = 1, target: str = "self_choice"):
 
 def eff_force_sacrifice_target(target="opponent"):
     def fn(game, source, controller, **kwargs):
-        p = game.players[1 - controller.index] if target == "opponent" else controller
+        p = game.players[1 - _pidx(game, controller)] if target == "opponent" else controller
         if p.field_units:
             u = random.choice(p.field_units)
             p.field_units.remove(u)
@@ -1327,7 +1332,7 @@ def eff_force_sacrifice_target(target="opponent"):
 
 def eff_destroy_target(type_str):
     def fn(game, source, controller, **kwargs):
-        opponent = game.players[1 - controller.index]
+        opponent = game.players[1 - _pidx(game, controller)]
         targets = []
         
         # Determine potential targets based on type_str
@@ -1384,7 +1389,7 @@ def eff_scry(n: int):
 
 def eff_gain_control_target(target_type: str, max_cost: int = 100):
     def fn(game, source, controller, **kwargs):
-        opponent = game.players[1 - controller.index]
+        opponent = game.players[1 - _pidx(game, controller)]
         valid_targets = []
         if target_type == "enemy_unit":
             valid_targets = [u for u in opponent.field_units if u.cost <= max_cost]
@@ -1394,7 +1399,7 @@ def eff_gain_control_target(target_type: str, max_cost: int = 100):
             target = random.choice(valid_targets)
             opponent.field_units.remove(target)
             controller.field_units.append(target)
-            target.owner_index = controller.index # Effectively change control
+            target.owner_index = _pidx(game, controller) # Effectively change control
             game.log("CONTROL_CHANGE", {"unit": target.name, "new_controller": controller.name})
     return fn
 
@@ -1522,15 +1527,15 @@ def eff_erase_graveyard(n: int, subtype=None):
                 game.log("ERASE_GRAVEYARD", {"player": controller.name, "card": c.name})
     return fn
 
-def eff_return_target_hand(target_type="enemy"):
+def eff_return_target_hand_enemy():
     def fn(game, source, controller, **kwargs):
-        opponent = game.players[1 - controller.index]
-        if target_type == "enemy":
-            if opponent.field_units:
-                t = random.choice(opponent.field_units)
-                opponent.field_units.remove(t)
-                opponent.hand.append(t)
-                game.log("BOUNCE", {"player": opponent.name, "card": t.name})
+        pidx = 0 if game.players[0] is controller else 1
+        opponent = game.players[1 - pidx]
+        if opponent.field_units:
+            t = random.choice(opponent.field_units)
+            opponent.field_units.remove(t)
+            opponent.hand.append(t)
+            game._add_combat_msg(f"{t.name} bounced to hand")
     return fn
 
 def eff_if_lost_life_turn(effect_true):
@@ -1656,7 +1661,7 @@ def eff_sacrifice_gain_resource(amount: int, resource: str):
 
 def eff_static_debuff_enemies(atk_penalty, def_penalty):
     def fn(game, source, controller, **kwargs):
-        opponent = game.players[1 - controller.index]
+        opponent = game.players[1 - _pidx(game, controller)]
         for u in opponent.field_units:
              u.current_attack = max(0, u.current_attack - atk_penalty)
              u.current_defense = max(0, u.current_defense - def_penalty)
@@ -1674,16 +1679,10 @@ def eff_while_control_buff_self(subtype_str, atk, def_val):
 
 def eff_give_subtype_passive(subtype, passive_enum):
     def fn(game, source, controller, **kwargs):
-        targets = []
-        if subtype == "CardSubtype.SOLDIER":
-             targets = [u for u in controller.field_units if u.subtype.value == "soldier"]
-        elif subtype == "CardSubtype.BEAST":
-             targets = [u for u in controller.field_units if u.subtype.value == "beast"]
-        
+        targets = [u for u in controller.field_units if u.subtype == subtype]
         for t in targets:
-             if passive_enum not in t.passives:
-                 t.passives.append(passive_enum)
-        game.log("GIVE_PASSIVE", {"subtype": subtype, "passive": passive_enum.name})
+            if passive_enum not in t.passives:
+                t.passives.append(passive_enum)
     return fn
 
 def eff_damage_scaling(base_amount, scaling_factor, source_type, target_type):
@@ -1699,7 +1698,7 @@ def eff_damage_scaling(base_amount, scaling_factor, source_type, target_type):
         
         targets = []
         if target_type == 'enemy_unit':
-             opponent = game.players[1 - controller.index]
+             opponent = game.players[1 - _pidx(game, controller)]
              if opponent.field_units:
                  targets = [random.choice(opponent.field_units)]
         

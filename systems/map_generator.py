@@ -122,11 +122,20 @@ def generate_village_map(map_width, map_height, asset_id_map):
         else:
             safe_set(tx, ty, get_id("rubble"))
 
+    # Keep a clear zone around every tent so nothing blocks access.
+    # Each tent is 3 wide x 2 tall; add a 2-tile buffer on all sides.
+    tent_origins = [(shop_x, shop_y), (glory_x, glory_y)]
+    tent_exclusion = set()
+    for (ox, oy) in tent_origins:
+        for dx in range(-2, 5):   # -2 .. +4 covers 3-wide tent + 2-tile margin
+            for dy in range(-2, 5):   # -2 .. +4 covers 2-tall tent + sign + margin
+                tent_exclusion.add((ox + dx, oy + dy))
+
     rocks = list(range(TILE_ROCK1, TILE_ROCK10 + 1))
     plants = list(range(TILE_BUSH1, TILE_PALM_TOP + 1))
     for y in range(map_height):
         for x in range(map_width):
-            if tile_map[y][x] == TILE_SAND:
+            if tile_map[y][x] == TILE_SAND and (x, y) not in tent_exclusion:
                 r = random.random()
                 if r < 0.02:
                     tile_map[y][x] = random.choice(rocks)
@@ -144,6 +153,14 @@ def generate_npcs(map_width, map_height, tile_map, asset_id_map):
     center_x = map_width // 2
     center_y = map_height // 2
 
+    # shop_x = center_x - 8, shop_y = center_y + 5
+    # entrance tile: (shop_x+1, shop_y+1) = (center_x-7, center_y+6)
+    # only approach path is the tile directly below the entrance
+    shop_passage_tiles = {
+        (center_x - 7, center_y + 6),
+        (center_x - 7, center_y + 7),
+    }
+
     def get_id(n):
         return asset_id_map.get(n, TILE_SAND)
 
@@ -151,7 +168,7 @@ def generate_npcs(map_width, map_height, tile_map, asset_id_map):
         ("grandpa", center_x - 7, center_y - 5),
         ("kid", center_x - 5, center_y - 5),
         ("clerk", center_x + 7, center_y - 5),
-        ("merchant_1", center_x - 6, center_y + 6),
+        ("merchant_1", center_x + 2, center_y + 4),
         ("merchant_2", center_x - 3, center_y + 7),
         ("guard", center_x + 3, center_y - 1),
         ("traveler", center_x - 2, center_y + 3),
@@ -171,7 +188,9 @@ def generate_npcs(map_width, map_height, tile_map, asset_id_map):
             ny = py + random.randint(-2, 2) if attempt > 0 else py
             nx = max(0, min(map_width - 1, nx))
             ny = max(0, min(map_height - 1, ny))
-            if tile_map[ny][nx] in walkable_ids and not any(n.x == nx and n.y == ny for n in npcs):
+            if (tile_map[ny][nx] in walkable_ids
+                    and not any(n.x == nx and n.y == ny for n in npcs)
+                    and (nx, ny) not in shop_passage_tiles):
                 npc = create_npc_from_template(template_key, nx, ny)
                 if npc:
                     npcs.append(npc)
@@ -179,9 +198,10 @@ def generate_npcs(map_width, map_height, tile_map, asset_id_map):
                     break
 
         if not placed:
-            npc = create_npc_from_template(template_key, px, py)
-            if npc:
-                npcs.append(npc)
+            if (px, py) not in shop_passage_tiles:
+                npc = create_npc_from_template(template_key, px, py)
+                if npc:
+                    npcs.append(npc)
 
     return npcs
 
@@ -209,3 +229,40 @@ def generate_shop_interior():
     vendor_npc = create_npc_from_template("shop_vendor", 3, 2)
 
     return tile_map, W, H, vendor_npc
+
+
+def generate_ground_coins(map_width, map_height, tile_map, count=12):
+    """Scatter coin pickups on open sandy ground, away from structures."""
+    coins = []
+    center_x = map_width // 2
+    center_y = map_height // 2
+
+    shop_x = center_x - 8
+    shop_y = center_y + 5
+    glory_x = center_x + 6
+    glory_y = center_y - 7
+
+    # Mirror the tent exclusion from generate_village_map
+    tent_exclusion = set()
+    for (ox, oy) in [(shop_x, shop_y), (glory_x, glory_y)]:
+        for dx in range(-2, 5):
+            for dy in range(-2, 5):
+                tent_exclusion.add((ox + dx, oy + dy))
+
+    occupied = set()
+    attempts = 0
+    while len(coins) < count and attempts < 1000:
+        attempts += 1
+        x = random.randint(2, map_width - 3)
+        y = random.randint(2, map_height - 3)
+        if tile_map[y][x] != TILE_SAND:
+            continue
+        if (x, y) in tent_exclusion:
+            continue
+        if (x, y) in occupied:
+            continue
+        occupied.add((x, y))
+        amount = random.choice([1, 1, 2, 2, 3, 5])
+        coins.append({"x": x, "y": y, "amount": amount})
+
+    return coins

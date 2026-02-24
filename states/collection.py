@@ -1,7 +1,7 @@
 import pygame
 from collections import Counter
 from core.constants import *
-from core.renderer import draw_rect_alpha
+from core.renderer import draw_rect_alpha, draw_gradient_rect
 
 
 class CollectionState:
@@ -37,14 +37,27 @@ class CollectionState:
         r = g.renderer
         screen = g.screen
 
-        screen.fill(COLOR_BG)
+        # Deep fantasy gradient background
+        draw_gradient_rect(screen, (0, 0, SCREEN_WIDTH, SCREEN_HEIGHT), (15, 10, 28), (8, 12, 24))
 
-        header_rect = pygame.Rect(0, 0, SCREEN_WIDTH, 60)
-        draw_rect_alpha(screen, COLOR_UI_PANEL, header_rect)
-        title = r.fonts.title.render("COLLECTION", True, COLOR_TEXT)
+        # Header with warm-to-deep gradient
+        header_rect = pygame.Rect(0, 0, SCREEN_WIDTH, 62)
+        draw_gradient_rect(screen, header_rect, (38, 28, 58), (18, 12, 35))
+
+        # Gold separator line beneath header
+        sep_y = header_rect.bottom - 1
+        pygame.draw.line(screen, (130, 105, 52), (0, sep_y), (SCREEN_WIDTH, sep_y), 2)
+
+        # Decorative gem dots along the separator
+        for gi in range(7):
+            gx = int(SCREEN_WIDTH * (gi + 1) / 8)
+            pygame.draw.circle(screen, (150, 120, 60), (gx, sep_y), 3)
+            pygame.draw.circle(screen, (200, 175, 100), (gx - 1, sep_y - 1), 1)
+
+        title = r.fonts.title.render("COLLECTION", True, (235, 218, 175))
         screen.blit(title, (30, 10))
         count_text = r.fonts.small.render(f"Total Cards: {len(g.inventory)}", True, COLOR_TEXT_DIM)
-        screen.blit(count_text, (SCREEN_WIDTH - 200, 25))
+        screen.blit(count_text, (SCREEN_WIDTH - 200, 28))
 
         cols = 5
         rows = 3
@@ -139,7 +152,16 @@ class DeckEditState:
         self.game = game
         self.mode = "pool"
         self.pool_cursor = 0
-        self.list_cursor = 0
+        self.deck_cursor = 0
+        self.pool_scroll = 0
+        self.deck_scroll = 0
+
+    def _get_pool(self):
+        return sorted(list({c.name: c for c in self.game.inventory}.values()), key=lambda c: c.name)
+
+    def _get_deck_cards(self):
+        deck = self.game.current_editing_deck
+        return sorted(deck.cards, key=lambda c: c.name) if deck else []
 
     def update(self, inp):
         g = self.game
@@ -148,129 +170,165 @@ class DeckEditState:
             pygame.time.wait(200)
             return
 
-        unique_pool = sorted(list({c.name: c for c in g.inventory}.values()), key=lambda c: c.name)
-        deck_cards = sorted(g.current_editing_deck.cards, key=lambda c: c.name) if g.current_editing_deck else []
+        pool = self._get_pool()
+        deck_cards = self._get_deck_cards()
+        cols = 3
+        p_rows = 2
+        d_rows = 2
 
-        if inp["dx"] != 0:
-            self.mode = "deck" if self.mode == "pool" and inp["dx"] > 0 else ("pool" if inp["dx"] < 0 else self.mode)
-            pygame.time.wait(150)
+        if inp.get("tab_left"):
+            self.mode = "pool"
+            pygame.time.wait(120)
+            return
+        if inp.get("tab_right"):
+            self.mode = "deck"
+            pygame.time.wait(120)
+            return
 
-        if inp["dy"] != 0:
-            if self.mode == "pool":
-                self.pool_cursor = max(0, min(len(unique_pool) - 1, self.pool_cursor + inp["dy"]))
-            else:
-                self.list_cursor = max(0, min(len(deck_cards) - 1, self.list_cursor + inp["dy"]))
+        if self.mode == "pool":
+            total = len(pool)
+            col = self.pool_cursor % cols
+            if inp["dx"] > 0 and col == cols - 1:
+                self.mode = "deck"
+                pygame.time.wait(120)
+                return
+            if inp["dx"] != 0:
+                self.pool_cursor += inp["dx"]
+            if inp["dy"] != 0:
+                self.pool_cursor += inp["dy"] * cols
+            self.pool_cursor = max(0, min(max(0, total - 1), self.pool_cursor))
+            row = self.pool_cursor // cols
+            if row < self.pool_scroll:
+                self.pool_scroll = row
+            elif row >= self.pool_scroll + p_rows:
+                self.pool_scroll = row - p_rows + 1
+        else:
+            total = len(deck_cards)
+            col = self.deck_cursor % cols if total > 0 else 0
+            if inp["dx"] < 0 and col == 0:
+                self.mode = "pool"
+                pygame.time.wait(120)
+                return
+            if inp["dx"] != 0:
+                self.deck_cursor += inp["dx"]
+            if inp["dy"] != 0:
+                self.deck_cursor += inp["dy"] * cols
+            self.deck_cursor = max(0, min(max(0, total - 1), self.deck_cursor))
+            row = self.deck_cursor // cols
+            if row < self.deck_scroll:
+                self.deck_scroll = row
+            elif row >= self.deck_scroll + d_rows:
+                self.deck_scroll = row - d_rows + 1
+
+        if (inp["dx"] != 0 or inp["dy"] != 0):
             pygame.time.wait(100)
 
         if inp["interact"]:
-            if self.mode == "pool" and unique_pool and self.pool_cursor < len(unique_pool):
-                card = unique_pool[self.pool_cursor]
+            if self.mode == "pool" and pool and self.pool_cursor < len(pool):
+                card = pool[self.pool_cursor]
                 in_deck = sum(1 for c in g.current_editing_deck.cards if c.name == card.name)
                 total_owned = sum(1 for c in g.inventory if c.name == card.name)
                 if in_deck < total_owned:
                     g.current_editing_deck.add_card(card)
-            elif self.mode == "deck" and deck_cards and self.list_cursor < len(deck_cards):
-                g.current_editing_deck.remove_card(deck_cards[self.list_cursor])
+            elif self.mode == "deck" and deck_cards and self.deck_cursor < len(deck_cards):
+                g.current_editing_deck.remove_card(deck_cards[self.deck_cursor])
                 new_len = len(g.current_editing_deck.cards)
-                if self.list_cursor >= new_len:
-                    self.list_cursor = max(0, new_len - 1)
-            pygame.time.wait(200)
+                if self.deck_cursor >= new_len:
+                    self.deck_cursor = max(0, new_len - 1)
+            pygame.time.wait(150)
 
     def draw(self):
         g = self.game
         r = g.renderer
         screen = g.screen
+        deck = g.current_editing_deck
 
         screen.fill(COLOR_BG)
 
-        deck = g.current_editing_deck
         deck_name = deck.name if deck else "Deck"
         title = r.fonts.title.render(f"EDITING: {deck_name}", True, COLOR_TEXT)
-        screen.blit(title, (30, 20))
-        count_text = r.fonts.small.render(f"Cards: {deck.count if deck else 0}", True, COLOR_TEXT_DIM)
-        screen.blit(count_text, (SCREEN_WIDTH - 150, 30))
+        screen.blit(title, (20, 8))
+        cnt = r.fonts.small.render(f"Cards: {deck.count if deck else 0}", True, COLOR_TEXT_DIM)
+        screen.blit(cnt, (SCREEN_WIDTH - 120, 16))
 
-        margin = 20
-        list_start_y = 220
-        panel_width = (SCREEN_WIDTH - margin * 3) // 2
-        panel_height = SCREEN_HEIGHT - list_start_y - 20
-
-        left_panel = pygame.Rect(margin, list_start_y, panel_width, panel_height)
-        right_panel = pygame.Rect(margin * 2 + panel_width, list_start_y, panel_width, panel_height)
-        draw_rect_alpha(screen, (30, 41, 59, 100), left_panel)
-        draw_rect_alpha(screen, (30, 41, 59, 100), right_panel)
-        active_panel = left_panel if self.mode == "pool" else right_panel
-        pygame.draw.rect(screen, COLOR_HIGHLIGHT, active_panel, 2)
-        inactive_panel = right_panel if self.mode == "pool" else left_panel
-        pygame.draw.rect(screen, COLOR_UI_BORDER, inactive_panel, 2)
-
-        screen.blit(r.fonts.normal.render("Collection", True, COLOR_TEXT), (left_panel.x + 10, left_panel.y - 30))
-        screen.blit(r.fonts.normal.render("Deck", True, COLOR_TEXT), (right_panel.x + 10, right_panel.y - 30))
-
-        pool_counts = Counter(c.name for c in g.inventory)
+        pool = self._get_pool()
+        deck_cards = self._get_deck_cards()
         deck_counts = Counter(c.name for c in deck.cards) if deck else Counter()
-        unique_pool = sorted(list({c.name: c for c in g.inventory}.values()), key=lambda c: c.name)
-        if self.pool_cursor >= len(unique_pool):
-            self.pool_cursor = max(0, len(unique_pool) - 1)
+        pool_counts = Counter(c.name for c in g.inventory)
 
-        visible = 10
-        item_h = 30
-        start_idx = max(0, self.pool_cursor - 4)
-        for i in range(visible):
-            idx = start_idx + i
-            if idx >= len(unique_pool):
-                break
-            card = unique_pool[idx]
-            y = left_panel.y + 10 + i * item_h
-            color = COLOR_HIGHLIGHT if idx == self.pool_cursor and self.mode == "pool" else COLOR_TEXT
-            if idx == self.pool_cursor and self.mode == "pool":
-                r.draw_selection_aura(left_panel.x + 10, y, left_panel.width - 20, 24)
-            screen.blit(r.fonts.small.render(card.name, True, color), (left_panel.x + 10, y))
-            ct = f"{deck_counts[card.name]}/{pool_counts[card.name]}"
-            screen.blit(r.fonts.small.render(ct, True, COLOR_TEXT_DIM), (left_panel.right - 50, y))
+        margin = 8
+        panel_w = (SCREEN_WIDTH - margin * 3) // 2
+        top_y = 44
+        panel_h = SCREEN_HEIGHT - top_y - 40
 
-        deck_cards = sorted(deck.cards, key=lambda c: c.name) if deck else []
-        if self.list_cursor >= len(deck_cards):
-            self.list_cursor = max(0, len(deck_cards) - 1)
-        start_idx_d = max(0, self.list_cursor - 4)
-        for i in range(visible):
-            idx = start_idx_d + i
-            if idx >= len(deck_cards):
-                break
-            card = deck_cards[idx]
-            y = right_panel.y + 10 + i * item_h
-            color = COLOR_HIGHLIGHT if idx == self.list_cursor and self.mode == "deck" else COLOR_TEXT
-            if idx == self.list_cursor and self.mode == "deck":
-                r.draw_selection_aura(right_panel.x + 10, y, right_panel.width - 20, 24)
-            screen.blit(r.fonts.small.render(card.name, True, color), (right_panel.x + 10, y))
-            screen.blit(r.fonts.small.render(str(card.cost), True, COLOR_TEXT_DIM), (right_panel.right - 30, y))
+        left_rect = pygame.Rect(margin, top_y, panel_w, panel_h)
+        right_rect = pygame.Rect(margin * 2 + panel_w, top_y, panel_w, panel_h)
 
-        selected_card = None
-        if self.mode == "pool" and unique_pool:
-            selected_card = unique_pool[self.pool_cursor] if self.pool_cursor < len(unique_pool) else None
-        elif self.mode == "deck" and deck_cards:
-            selected_card = deck_cards[self.list_cursor] if self.list_cursor < len(deck_cards) else None
-        if selected_card:
-            cw, ch = CARD_WIDTH, CARD_HEIGHT
-            px = SCREEN_WIDTH // 2 - cw // 2
-            py = 50
-            r.draw_card(selected_card, px, py, cw, ch)
-            info_x = px + cw + 20
-            info_y = py
-            screen.blit(r.fonts.normal.render(selected_card.name, True, COLOR_TEXT), (info_x, info_y))
-            info_y += 30
-            screen.blit(r.fonts.small.render(f"Type: {selected_card.card_type.name} - {selected_card.subtype.name}", True, COLOR_TEXT_DIM), (info_x, info_y))
-            info_y += 20
-            screen.blit(r.fonts.small.render(f"Cost: {selected_card.cost}", True, COLOR_TEXT), (info_x, info_y))
-            info_y += 20
-            if selected_card.flavor_text:
-                words = selected_card.flavor_text.split()
-                line = ""
-                for word in words:
-                    if len(line + word) > 30:
-                        screen.blit(r.fonts.small.render(line, True, COLOR_TEXT_DIM), (info_x, info_y))
-                        info_y += 15
-                        line = word + " "
-                    else:
-                        line += word + " "
-                screen.blit(r.fonts.small.render(line, True, COLOR_TEXT_DIM), (info_x, info_y))
+        draw_rect_alpha(screen, (25, 35, 50, 120), left_rect, border_radius=6)
+        draw_rect_alpha(screen, (50, 35, 25, 120), right_rect, border_radius=6)
+        active_rect = left_rect if self.mode == "pool" else right_rect
+        inactive_rect = right_rect if self.mode == "pool" else left_rect
+        pygame.draw.rect(screen, COLOR_HIGHLIGHT, active_rect, 2, border_radius=6)
+        pygame.draw.rect(screen, (60, 50, 40), inactive_rect, 1, border_radius=6)
+
+        lbl_l = r.fonts.small.render("Collection [LB]", True, (100, 180, 255) if self.mode == "pool" else COLOR_TEXT_DIM)
+        screen.blit(lbl_l, (left_rect.x + 6, left_rect.y + 2))
+        lbl_r = r.fonts.small.render("Deck [RB]", True, (255, 140, 100) if self.mode == "deck" else COLOR_TEXT_DIM)
+        screen.blit(lbl_r, (right_rect.x + 6, right_rect.y + 2))
+
+        cols = 3
+        cw, ch = 78, 100
+        gap = 8
+        card_area_y = top_y + 22
+
+        self._draw_card_grid(screen, r, pool, self.pool_cursor if self.mode == "pool" else -1,
+                             left_rect.x + 6, card_area_y, panel_w - 12, cols, cw, ch, gap,
+                             self.pool_scroll, deck_counts, pool_counts)
+
+        self._draw_card_grid(screen, r, deck_cards, self.deck_cursor if self.mode == "deck" else -1,
+                             right_rect.x + 6, card_area_y, panel_w - 12, cols, cw, ch, gap,
+                             self.deck_scroll, None, None)
+
+        selected = None
+        if self.mode == "pool" and pool and self.pool_cursor < len(pool):
+            selected = pool[self.pool_cursor]
+        elif self.mode == "deck" and deck_cards and self.deck_cursor < len(deck_cards):
+            selected = deck_cards[self.deck_cursor]
+        if selected:
+            info_y = SCREEN_HEIGHT - 36
+            info = f"{selected.name}  |  {selected.card_type.name}  |  Cost: {selected.cost}"
+            if selected.card_type.name == "UNIT":
+                info += f"  ATK:{selected.base_attack} DEF:{selected.base_defense}"
+            surf = r.fonts.small.render(info, True, COLOR_TEXT)
+            draw_rect_alpha(screen, (0, 0, 0, 180),
+                            (4, info_y - 2, SCREEN_WIDTH - 8, 22), border_radius=4)
+            screen.blit(surf, (10, info_y))
+
+        hint = r.fonts.tiny.render("A: Add/Remove | B: Back | LB/RB: Switch", True, COLOR_TEXT_DIM)
+        screen.blit(hint, (SCREEN_WIDTH // 2 - hint.get_width() // 2, SCREEN_HEIGHT - 16))
+
+    def _draw_card_grid(self, screen, r, cards, cursor_idx, x0, y0, panel_w, cols, cw, ch, gap, scroll, deck_counts, pool_counts):
+        vis_rows = 2
+        start_idx = scroll * cols
+        grid_w = cols * cw + (cols - 1) * gap
+        offset_x = (panel_w - grid_w) // 2
+
+        for row in range(vis_rows + 1):
+            for col in range(cols):
+                idx = start_idx + row * cols + col
+                if idx >= len(cards):
+                    continue
+                card = cards[idx]
+                cx = x0 + offset_x + col * (cw + gap)
+                cy = y0 + row * (ch + gap)
+                is_hover = (idx == cursor_idx)
+
+                r.draw_card(card, cx, cy, w=cw, h=ch, hover=is_hover)
+
+                if deck_counts is not None and pool_counts is not None:
+                    in_d = deck_counts.get(card.name, 0)
+                    total = pool_counts.get(card.name, 0)
+                    badge = r.fonts.tiny.render(f"{in_d}/{total}", True, (255, 255, 255))
+                    bw = badge.get_width() + 6
+                    draw_rect_alpha(screen, (0, 0, 0, 180), (cx + cw - bw - 1, cy + 1, bw, 12), border_radius=3)
+                    screen.blit(badge, (cx + cw - bw + 2, cy + 1))

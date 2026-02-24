@@ -23,6 +23,7 @@ class NPCData:
     y: int
     inventory: List[CardTemplate] = field(default_factory=list)
     dialogue: List[str] = field(default_factory=list)
+    dialogue_registered: List[str] = field(default_factory=list)
     influence_targets: List[str] = field(default_factory=list)
     quest_flags: Dict[str, bool] = field(default_factory=dict)
 
@@ -31,26 +32,26 @@ NPC_TEMPLATES = {
     "grandpa": {
         "name": "Elder Haroun",
         "npc_type": "mentor",
-        "sprite_name": "npc_merchant",
+        "sprite_name": "npc_guard",
         "dialogue": [
-            "ELDER HAROUN: Welcome, young traveler.",
-            "In this land, power comes from cards.",
+            "ELDER HAROUN: Ah, another soul drawn to the cards.",
+            "I have spent fifty years mastering this game.",
             "Cards & Coins is the game of kings.",
-            "Let me teach you the basics...",
             "Each card has a cost, attack, and defense.",
             "Build a deck of 20 cards and challenge opponents.",
+            "Enter the arena to prove your worth.",
             "Win tournaments to earn fame and fortune!",
-            "Now go talk to my grandson for a practice match.",
+            "Now go speak to Tarek. He will test you first.",
         ],
     },
     "kid": {
         "name": "Young Tarek",
-        "npc_type": "mentor",
+        "npc_type": "duelist",
         "sprite_name": "npc_traveler",
         "dialogue": [
-            "YOUNG TAREK: Hey! Grandpa said you're learning?",
-            "Let's have a practice match!",
-            "Don't worry, I'll go easy on you.",
+            "YOUNG TAREK: Hey! Grandpa says you want to learn?",
+            "I challenge you to a duel!",
+            "Don't hold back — I won't.",
         ],
     },
     "clerk": {
@@ -60,8 +61,12 @@ NPC_TEMPLATES = {
         "dialogue": [
             "HOUSE CLERK: Welcome to the House of Glory!",
             "I see you're a new face around here.",
-            "Let me register you as a member.",
-            "Here are 3 Starter Packs to get you going!",
+            "Let me register you as a challenger.",
+            "Registration complete! Step into the arena and prove yourself.",
+        ],
+        "dialogue_registered": [
+            "HOUSE CLERK: You are registered. The arena awaits.",
+            "Enter the tent to compete in tournaments.",
         ],
     },
     "merchant_1": {
@@ -69,8 +74,8 @@ NPC_TEMPLATES = {
         "npc_type": "merchant",
         "sprite_name": "npc_merchant",
         "dialogue": [
-            "ALDRIC: Looking for cards? I've got the best deals.",
-            "Browse my collection!",
+            "ALDRIC: I trade cards from my travels across the desert.",
+            "Offer me something from your collection and we'll talk.",
         ],
     },
     "merchant_2": {
@@ -78,7 +83,8 @@ NPC_TEMPLATES = {
         "npc_type": "merchant",
         "sprite_name": "npc_traveler",
         "dialogue": [
-            "ZARA: Cards! Cards! Get your rare cards here!",
+            "ZARA: These cards came all the way from the eastern kingdoms.",
+            "Fancy a trade, traveler?",
         ],
     },
     "guard": {
@@ -172,5 +178,6 @@ def create_npc_from_template(template_key, x, y):
         y=y,
         inventory=inv,
         dialogue=list(template["dialogue"]),
+        dialogue_registered=list(template.get("dialogue_registered", [])),
         influence_targets=influence,
     )

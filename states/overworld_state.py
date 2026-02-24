@@ -1,6 +1,7 @@
 import pygame
 import math
 import random
+import os
 from typing import List
 from core.constants import *
 from core.renderer import draw_rect_alpha
@@ -140,15 +141,52 @@ class Deck:
         return len(self.cards)
 
 
+_MUSIC_PATH = os.path.join("music", "vegano_music_1.mp3")
+_MUSIC_VOL = 0.55
+
+
 class OverworldState:
     def __init__(self, game):
         self.game = game
         self.particles = ParticleSystem()
+        self._vignette = self._make_vignette()
+        self._music_playing = False
+
+    def _make_vignette(self):
+        """Pre-render a vignette overlay (dark edges, transparent center)."""
+        strength, edge = 130, 100
+        surf = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
+        for row in range(edge):
+            a = int(strength * (1.0 - row / edge))
+            pygame.draw.line(surf, (0, 0, 0, a), (0, row),                   (SCREEN_WIDTH, row))
+            pygame.draw.line(surf, (0, 0, 0, a), (0, SCREEN_HEIGHT - 1 - row), (SCREEN_WIDTH, SCREEN_HEIGHT - 1 - row))
+        for col in range(edge):
+            a = int(strength * (1.0 - col / edge))
+            pygame.draw.line(surf, (0, 0, 0, a), (col,                   0), (col,                   SCREEN_HEIGHT))
+            pygame.draw.line(surf, (0, 0, 0, a), (SCREEN_WIDTH - 1 - col, 0), (SCREEN_WIDTH - 1 - col, SCREEN_HEIGHT))
+        return surf
+
+    def _start_music(self):
+        """Start looping the overworld background music if not already playing."""
+        if not self._music_playing and os.path.exists(_MUSIC_PATH):
+            try:
+                pygame.mixer.music.load(_MUSIC_PATH)
+                pygame.mixer.music.set_volume(_MUSIC_VOL)
+                pygame.mixer.music.play(-1)  # loop forever
+                self._music_playing = True
+            except Exception:
+                pass
 
     def update(self, inp):
         g = self.game
         self.particles.update()
         current_time = pygame.time.get_ticks()
+
+        # Resume overworld music whenever we are in this state
+        if not pygame.mixer.music.get_busy():
+            self._music_playing = False
+        if not self._music_playing:
+            self._start_music()
 
         camera_x = g.pixel_x + TILE_SIZE // 2 - SCREEN_WIDTH // 2
         camera_y = g.pixel_y + TILE_SIZE // 2 - SCREEN_HEIGHT // 2
@@ -255,6 +293,18 @@ class OverworldState:
 
     def _check_tile_entry(self):
         g = self.game
+
+        for coin in g.ground_coins[:]:
+            if coin["x"] == g.grid_x and coin["y"] == g.grid_y:
+                g.coins += coin["amount"]
+                g.ground_coins.remove(coin)
+                self.particles.add_particle(
+                    g.pixel_x + TILE_SIZE // 2,
+                    g.pixel_y + TILE_SIZE // 2,
+                    (255, 215, 0), size=6, life=40, speed=1.5,
+                )
+                break
+
         tile = g.tile_map[g.grid_y][g.grid_x]
         if tile == TILE_SHOP_ENTRANCE:
             g.enter_shop()
@@ -376,6 +426,18 @@ class OverworldState:
 
         self.particles.draw(screen, camera_x, camera_y)
 
+        now_ms = pygame.time.get_ticks()
+        for coin in g.ground_coins:
+            cx = int(coin["x"] * TILE_SIZE - camera_x + TILE_SIZE // 2)
+            cy = int(coin["y"] * TILE_SIZE - camera_y + TILE_SIZE // 2)
+            if -TILE_SIZE < cx < SCREEN_WIDTH + TILE_SIZE and -TILE_SIZE < cy < SCREEN_HEIGHT + TILE_SIZE:
+                bob = math.sin(now_ms / 350.0 + coin["x"] * 0.7 + coin["y"] * 0.3) * 2
+                draw_y = cy + int(bob)
+                pygame.draw.circle(screen, (255, 215, 0), (cx, draw_y), 6)
+                pygame.draw.circle(screen, (200, 150, 0), (cx, draw_y), 6, 1)
+                amt_surf = r.fonts.tiny.render(f"+{coin['amount']}", True, (255, 230, 100))
+                screen.blit(amt_surf, (cx - amt_surf.get_width() // 2, draw_y - 14))
+
         for npc in g.npcs:
             nx = npc.x * TILE_SIZE - camera_x
             ny = npc.y * TILE_SIZE - camera_y
@@ -424,6 +486,7 @@ class OverworldState:
             screen.blit(hint, (cx - hint.get_width() // 2, cy - hint.get_height() // 2))
 
         r.draw_hud(g.coins)
+        screen.blit(self._vignette, (0, 0))
 
     def _draw_shadow(self, screen, x, y, w, h):
         s = pygame.Surface((w, h), pygame.SRCALPHA)
