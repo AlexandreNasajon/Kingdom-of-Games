@@ -24,6 +24,12 @@ class CardSubtype(Enum):
     ANGEL = "angel"
     WURM = "wurm"
     PLANT = "plant"
+    ROGUE = "rogue"
+    GOLEM = "golem"
+    BUG = "bug"
+    BERSERKER = "berserker"
+    SPIRIT = "spirit"
+    ZOMBIE = "zombie"
     TOKEN = "token"
     EQUIP = "equip"
     NULL = "null"
@@ -73,12 +79,14 @@ class PassiveEffect(Enum):
     OVERRUN = "overrun"
     TENACITY = "tenacity"
     DASH = "dash"
+    TRADE = "trade"  # Merchant ability keyword
     HIRE = "hire"
     MULTI_ATTACK = "multi_attack"
     TAUNT = "taunt"
     DEFENDER = "defender"
-    HEXPROOF = "hexproof" # Cannot be affected by opponent's effects
-    STATUS_IMMUNITY = "status_immunity" # Cannot be poisoned/burned/weakened
+    CANNOT_DEFEND = "cannot_defend"  # Cannot be declared as defender
+    HEXPROOF = "hexproof"  # Cannot be affected by opponent's effects
+    STATUS_IMMUNITY = "status_immunity"  # Cannot be poisoned/burned/weakened
 
 
 

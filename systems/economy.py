@@ -53,41 +53,64 @@ class Economy:
             self.card_prices[card_name] *= multiplier
             self._record_price(card_name)
 
-    def on_tournament_won(self, league_data, winning_deck, all_decklists):
-        if not league_data:
-            return
-        raise_pcts = league_data.get("raise", {})
-        lower_pcts = league_data.get("lower", {})
-        if not raise_pcts:
-            return
-
-        winning_names = {c.name for c in winning_deck}
-        non_winning_names = set()
-        for dl in all_decklists:
-            for c in dl:
-                if c.name not in winning_names:
-                    non_winning_names.add(c.name)
-
-        for name in winning_names:
-            card = next((c for c in ALL_CARDS if c.name == name), None)
-            if not card:
-                continue
-            rarity_key = card.rarity.name.lower()
-            pct = raise_pcts.get(rarity_key, 0)
-            if pct and name in self.card_prices:
-                self.card_prices[name] *= (1.0 + pct)
-
-        for name in non_winning_names:
-            card = next((c for c in ALL_CARDS if c.name == name), None)
-            if not card:
-                continue
-            rarity_key = card.rarity.name.lower()
-            pct = lower_pcts.get(rarity_key, 0)
-            if pct and name in self.card_prices:
+    def apply_net_price_changes(self, changes):
+        """
+        Apply aggregated percentage changes to card prices.
+        changes: dict {card_name: net_percentage}
+        e.g. "Dragon": 0.05 means +5%
+        """
+        for name, pct in changes.items():
+            if name in self.card_prices:
                 self.card_prices[name] *= (1.0 + pct)
                 self.card_prices[name] = max(1.0, self.card_prices[name])
+                self._record_price(name)
 
-        self._record_prices()
+    def calculate_tournament_changes(self, league_data, winning_deck, losing_decks):
+        """
+        Calculate price changes for a tournament but do NOT apply them.
+        Returns a dict {card_name: percentage_change}
+        """
+        changes = {}
+        if not league_data:
+            return changes
+            
+        raise_pcts = league_data.get("raise", {})
+        lower_pcts = league_data.get("lower", {})
+
+        # Apply Raise to Winning Deck
+        if raise_pcts:
+            winning_names = {c.name for c in winning_deck}
+            for name in winning_names:
+                card = next((c for c in ALL_CARDS if c.name == name), None)
+                if not card:
+                    continue
+                rarity_key = card.rarity.name.lower()
+                pct = raise_pcts.get(rarity_key, 0)
+                if pct:
+                    changes[name] = changes.get(name, 0.0) + pct
+
+        # Apply Lower to Losing Decks (Non-Top-8)
+        if lower_pcts:
+            losing_names = set()
+            for dl in losing_decks:
+                for c in dl:
+                    losing_names.add(c.name)
+            
+            for name in losing_names:
+                card = next((c for c in ALL_CARDS if c.name == name), None)
+                if not card:
+                    continue
+                rarity_key = card.rarity.name.lower()
+                pct = lower_pcts.get(rarity_key, 0)
+                if pct:
+                    changes[name] = changes.get(name, 0.0) + pct
+                    
+        return changes
+
+    def on_tournament_won(self, league_data, winning_deck, losing_decks):
+        # Legacy wrapper if needed, or remove
+        changes = self.calculate_tournament_changes(league_data, winning_deck, losing_decks)
+        self.apply_net_price_changes(changes)
 
     def _record_price(self, card_name):
         if card_name not in self.price_history:

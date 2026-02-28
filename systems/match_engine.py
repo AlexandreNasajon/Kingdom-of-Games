@@ -1,9 +1,44 @@
 import random
 import copy
 from dataclasses import dataclass, field
-from typing import List, Optional, Dict, Tuple
+from typing import List, Optional, Dict, Tuple, Callable, Any
 from enums import CardType, Phase, StatusEffect, TriggerType, PassiveEffect, Zone
 from cards import CardTemplate, CardInstance
+
+
+@dataclass
+class ChoiceRequest:
+    """Posted by effect factories to pause resolution and request player input.
+
+    When the active player is the AI (index != 0) the engine auto-resolves
+    this by picking randomly from ``candidates`` and calling ``callback``.
+    For the human player (index 0) the MatchState intercepts this and shows
+    the appropriate selection UI.
+
+    Attributes
+    ----------
+    kind:
+        One of ``"target_opp_field"``, ``"target_own_field"``,
+        ``"target_deck"``, ``"target_hand"``, ``"target_graveyard"``.
+    candidates:
+        List of ``CardInstance`` objects the player can choose from.
+    count:
+        Number of cards the player must (or may) select.
+    prompt:
+        Human-readable instruction shown in the UI.
+    callback:
+        Called with ``list[CardInstance]`` once the selection is confirmed.
+    optional:
+        If True the player can cancel without choosing anything.
+    """
+    kind: str
+    candidates: list
+    count: int
+    prompt: str
+    callback: Any  # Callable[[list], None]
+    optional: bool = False
+    prefer: str = "best"  # "best" → pick highest-value, "worst" → lowest-value, "neutral" → random
+    revealed: list = None  # All cards to display in gallery; if set, candidates is the selectable subset
 
 
 @dataclass
@@ -88,6 +123,14 @@ def _format_log_msg(event: str, data: dict) -> str:
         "SACRIFICE_MANY":lambda d: f"Sacrificed {d.get('count',0)} unit(s) for {d.get('resource','?')}",
         "LOOK_ADD":      lambda d: f"Looked at {d.get('look',0)}, added {d.get('add',0)} to hand",
         "HEAL":          lambda d: f"{d.get('player','?')} healed {d.get('amount',0)} LP",
+        "DRAW":          lambda d: f"{d.get('player','?')} drew {d.get('count',1)} card(s)",
+        "MILL":          lambda d: f"{d.get('player','?')} milled {d.get('card','?')}",
+        "DISCARD":       lambda d: f"{d.get('player','?')} discarded {d.get('card','?')}",
+        "DAMAGE":        lambda d: f"{d.get('player','?')} took {d.get('amount',0)} damage from {d.get('source','?')}",
+        "BOUNCE_TOP":    lambda d: f"{d.get('target','?')} was returned to top of deck",
+        "BOUNCE_TOKEN_DESTROY": lambda d: f"{d.get('target','?')} token was destroyed",
+        "SCRY":          lambda d: f"{d.get('player','?')} scried {d.get('amount',1)}",
+        "GAIN_CONTROL":  lambda d: f"Gained control of {d.get('target','?')}",
     }
     fn = msg_map.get(event)
     if fn:
@@ -95,10 +138,14 @@ def _format_log_msg(event: str, data: dict) -> str:
             return fn(data)
         except Exception:
             pass
-    return ""
-
+            
+    # Generic fallback so no effect is completely invisible!
+    vals = [str(v) for k, v in data.items() if k != 'player']
+    prefix = f"{data.get('player', '')} " if 'player' in data else ""
+    return f"{prefix}{event.replace('_', ' ').title()}" + (f" ({', '.join(vals)})" if vals else "")
 
 class MatchEngine:
+
     def __init__(self):
         self.players: List[PlayerState] = []
         self.active_player_idx: int = 0
@@ -107,7 +154,7 @@ class MatchEngine:
         self.game_over: bool = False
         self.winner: Optional[int] = None
         self._log_entries: List[LogEntry] = []
-        self.pending_choice = None
+        self.pending_choice: Optional[ChoiceRequest] = None  # set by effect factories
         self.combat_log: List[str] = []
         self.turn_stats: Dict = {}  # for cards that track per-turn statistics
 
@@ -138,6 +185,7 @@ class MatchEngine:
         self.game_over = False
         self.winner = None
         self._log_entries = []
+        self.pending_choice = None
         self.combat_log = []
         self.turn_stats = {}
         self._add_log("MATCH_START", {"p0": p0_name, "p1": p1_name})
@@ -166,8 +214,51 @@ class MatchEngine:
 
     def _add_combat_msg(self, msg):
         self.combat_log.append(msg)
-        if len(self.combat_log) > 30:
-            self.combat_log.pop(0)
+
+    # ── AI weight-based choice helpers ───────────────────────────────────
+
+    def _get_ai_weights(self):
+        if not hasattr(self, '_ai_weights') or self._ai_weights is None:
+            try:
+                from systems.ai_trainer import _load_weights
+                self._ai_weights, _, _ = _load_weights()
+            except Exception:
+                self._ai_weights = {
+                    "field_atk_value": 0.6,
+                    "field_def_value": 0.4,
+                    "hand_value": 0.4,
+                    "tempo_value": 0.5,
+                }
+        return self._ai_weights
+
+    def _ai_choose(self, candidates, count, prefer="best", kind=""):
+        """Score candidates using trained weights and return the best/worst N."""
+        if not candidates:
+            return []
+        count = min(count, len(candidates))
+        if prefer == "neutral":
+            return random.sample(candidates, count)
+        w = self._get_ai_weights()
+        atk_w = w.get("field_atk_value", 0.6)
+        def_w = w.get("field_def_value", 0.4)
+        hand_w = w.get("hand_value", 0.4)
+        tempo_w = w.get("tempo_value", 0.5)
+
+        def score(card):
+            if hasattr(card, 'current_attack'):
+                base = card.current_attack * atk_w + card.defense * def_w
+                if hasattr(card, 'passives'):
+                    if PassiveEffect.FLY in card.passives:
+                        base += tempo_w
+                    if PassiveEffect.OVERRUN in card.passives:
+                        base += tempo_w * 0.7
+                    if PassiveEffect.TENACITY in card.passives:
+                        base += tempo_w * 0.5
+                return base
+            return getattr(card, 'cost', 0) * hand_w
+
+        reverse = (prefer == "best")
+        return sorted(candidates, key=score, reverse=reverse)[:count]
 
     # ── compatibility helpers used by cards.py effect functions ──────────
 
@@ -193,10 +284,11 @@ class MatchEngine:
         unit.temp_def_reduction += damage
         self._add_combat_msg(f"{unit.name} takes {damage} damage!")
         if unit.defense <= 0:
-            self._destroy_unit(owner, unit)
+            self.destroy_unit(owner, unit)
         self.check_lethal()
 
     def deal_damage_to_player(self, player, damage, source_player=None):
+
         if damage <= 0:
             return
         player.life_points -= damage
@@ -231,18 +323,16 @@ class MatchEngine:
         if not op.field_units:
             return
         unit = min(op.field_units, key=lambda u: u.current_attack + u.current_defense)
-        op.field_units.remove(unit)
-        op.graveyard.append(unit)
-        op.units_sacrificed_this_turn += 1
+        self.sacrifice_unit(unit, op)
         self._add_combat_msg(f"{unit.name} is forced off the field!")
 
     def sacrifice_unit(self, unit, owner):
         if unit in owner.field_units:
-            owner.field_units.remove(unit)
-            owner.graveyard.append(unit)
             owner.units_sacrificed_this_turn += 1
-            self._fire_trigger_card(owner, unit, TriggerType.DEATH)
+            self.destroy_unit(owner, unit)
             self._add_combat_msg(f"{unit.name} is sacrificed!")
+
+
 
     def deploy_from_graveyard(self, card, player):
         if card in player.graveyard and card.card_type == CardType.UNIT:
@@ -304,7 +394,7 @@ class MatchEngine:
                 u.add_weak(2)
                 self._add_combat_msg(f"{u.name} takes burn damage! (-2 ATK/-2 DEF)")
                 if u.current_defense <= 0:
-                    self._destroy_unit(p, u)
+                    self.destroy_unit(p, u)
 
         self.phase = Phase.DEVELOP
         self._add_log("COLLECT_DONE", {"player": p.name, "coins": p.coins})
@@ -412,14 +502,14 @@ class MatchEngine:
             self._add_combat_msg(f"{attacker.name} destroyed! {defender.name} DEF reduced by {a_atk} this turn.")
 
         if result.defender_destroyed:
-            self._fire_trigger_card(def_player, defender, TriggerType.DEATH)
-            self._destroy_unit(def_player, defender)
+            self.destroy_unit(def_player, defender)
             self._fire_trigger_card(atk_player, attacker, TriggerType.SURVIVOR)
         if result.attacker_destroyed:
-            self._fire_trigger_card(atk_player, attacker, TriggerType.DEATH)
-            self._destroy_unit(atk_player, attacker)
+            self.destroy_unit(atk_player, attacker)
             if not result.defender_destroyed:
                 self._fire_trigger_card(def_player, defender, TriggerType.SURVIVOR)
+
+
 
         self.check_lethal()
         return result
@@ -454,14 +544,11 @@ class MatchEngine:
             return False
 
         unit.activated_this_turn = True
-        for eff in ability_effects:
-            try:
-                eff.resolve(self, unit, p)
-            except Exception:
-                pass
+        self._fire_trigger_card(p, unit, TriggerType.ABILITY)
         self._add_combat_msg(f"{unit.name} uses ability!")
         self.check_lethal()
         return True
+
 
     def end_activate(self):
         if self.phase == Phase.ACTIVATE:
@@ -478,7 +565,7 @@ class MatchEngine:
                 u.add_weak(1)
                 self._add_combat_msg(f"{u.name} takes poison! (-1 ATK/-1 DEF)")
                 if u.current_defense <= 0:
-                    self._destroy_unit(p, u)
+                    self.destroy_unit(p, u)
 
         for u in p.field_units:
             if u.is_paralyzed():
@@ -513,12 +600,14 @@ class MatchEngine:
             self.do_collect_phase()
 
     # === HELPERS ===
-    def _destroy_unit(self, player, unit):
+    def destroy_unit(self, player, unit):
         if unit in player.field_units:
             player.field_units.remove(unit)
             for relic in list(unit.equipped_relics):
                 unit.detach_relic(relic)
             player.graveyard.append(unit)
+            # Standard death trigger fired upon any destruction
+            self._fire_trigger_card(player, unit, TriggerType.DEATH)
 
     def _fire_trigger(self, player, trigger_type):
         for u in list(player.field_units):
@@ -528,21 +617,44 @@ class MatchEngine:
 
     def _fire_trigger_card(self, player, card, trigger_type):
         for eff in card.effects:
-            if eff.trigger == trigger_type or eff.trigger == TriggerType.NONE:
-                try:
-                    eff.resolve(self, card, player)
-                except AttributeError:
-                    pass  # silently skip effects that use Game-only methods not yet bridged
-                except Exception:
-                    pass
+            # Only fire effects whose trigger exactly matches the current trigger.
+            # TriggerType.NONE means "passive / static" — these are NEVER fired as
+            # triggered effects; they modify state continuously during other checks.
+            if eff.trigger != trigger_type:
+                continue
+            try:
+                eff.resolve(self, card, player)
+            except Exception as exc:
+                self._add_combat_msg(f"[ERR] {card.name} effect: {exc}")
+            # After each effect, check if a pending_choice was posted.
+            # For AI (pidx != 0): auto-resolve immediately.
+            # For human (pidx == 0): leave it set — MatchState will intercept.
+            if self.pending_choice is not None:
+                pidx = 0 if self.players[0] is player else 1
+                if pidx != 0:  # AI auto-resolve
+                    req = self.pending_choice
+                    self.pending_choice = None
+                    cands = req.candidates
+                    if cands:
+                        chosen = self._ai_choose(cands, req.count, req.prefer, req.kind)
+                        try:
+                            req.callback(chosen)
+                        except Exception as exc:
+                            self._add_combat_msg(f"[ERR] AI choice callback: {exc}")
+                # Human: stop processing further effects on this card until
+                # the player resolves the choice (the callback will have been
+                # queued; further effects are deferred to avoid ordering bugs).
+                break
         self._cleanup_dead_units()
+
 
     def _cleanup_dead_units(self):
         for p in self.players:
             for u in list(p.field_units):
                 effective_def = u.current_defense - u.damage_taken
                 if effective_def <= 0:
-                    self._destroy_unit(p, u)
+                    self.destroy_unit(p, u)
+
 
     def get_legal_actions(self, player_idx):
         p = self.players[player_idx]

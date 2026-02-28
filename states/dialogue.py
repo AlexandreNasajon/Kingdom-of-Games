@@ -73,11 +73,11 @@ class DialogueState:
         self.pages = []
         self.page_index = 0
         g.state = STATE_OVERWORLD
-        if run_callback and g.dialogue_callback:
-            g.dialogue_callback()
-            g.dialogue_callback = None
-        elif not run_callback:
-            g.dialogue_callback = None
+        cb = g.dialogue_callback
+        g.dialogue_callback = None
+        g.dialogue_lines = []
+        if run_callback and cb:
+            cb()
 
     def draw(self):
         g = self.game

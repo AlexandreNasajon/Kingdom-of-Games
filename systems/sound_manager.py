@@ -101,7 +101,7 @@ class SoundManager:
         self._sounds: dict[str, pygame.Sound] = {}
         self._sfx_vol = 0.55
         self._music_vol = 0.55
-        self._music_path = os.path.join("music", "vegano_music_1.mp3")
+        self._music_path = os.path.join("music", "main_theme.mp3")
         self._music_loaded = False
         self._enabled = True
 
@@ -134,6 +134,10 @@ class SoundManager:
                 pygame.mixer.music.play(-1)
             except Exception:
                 pass
+
+    def play_battle_music(self):
+        """Battle uses the same main_theme — keep it playing seamlessly."""
+        self.play_music()
 
     def stop_music(self):
         """Stop background music (e.g. entering battle)."""
@@ -177,6 +181,7 @@ class SoundManager:
             self._sounds["buff"]          = self._gen_buff()
             self._sounds["debuff"]        = self._gen_debuff()
             self._sounds["token"]         = self._gen_token()
+            self._sounds["shuffle"]       = self._gen_shuffle()
         except Exception:
             pass  # silently degrade if generation fails
 
@@ -331,6 +336,23 @@ class SoundManager:
             (330, 0.04, 'square'),
             (440, 0.07, 'square'),
         )
+
+    def _gen_shuffle(self):
+        # Card riffle: noise burst with rhythmic amplitude modulation
+        dur = 0.38
+        frames = int(SAMPLE_RATE * dur)
+        noise = _noise(frames)
+        t = np.linspace(0, dur, frames, endpoint=False)
+        # 9 "flicks" across the duration — rhythmic chopping
+        riffles = 9
+        mod = np.abs(np.sin(math.pi * riffles * t / dur)) ** 0.6
+        env = _env_ar(frames, int(0.02 * SAMPLE_RATE), int(0.14 * SAMPLE_RATE))
+        # Opening thump (squaring up the deck)
+        thump_frames = int(SAMPLE_RATE * 0.04)
+        thump_t = np.linspace(0, 0.04, thump_frames, endpoint=False)
+        thump = _sine(thump_t, 100) * _env_exp_decay(thump_frames, 10.0) * 0.7
+        noise[:thump_frames] += thump
+        return _build(noise * mod * env, 0.40)
 
     def _gen_victory(self):
         # 8-bit fanfare jingle (C major arpeggio then full chord)

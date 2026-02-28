@@ -29,7 +29,7 @@ def draw_panel(surface, rect, border_radius=8):
     inner = r.inflate(-2, -2)
     draw_rect_alpha(surface, (60, 48, 80, 30), inner, border_radius=max(0, border_radius - 1))
     # Warm gold border
-    pygame.draw.rect(surface, (145, 118, 58), r, 2, border_radius=border_radius)
+    pygame.draw.rect(surface, COLOR_BORDER_GOLD, r, 2, border_radius=border_radius)
     # Top highlight line
     highlight = pygame.Rect(r.x + 5, r.y + 2, r.width - 10, 1)
     draw_rect_alpha(surface, (255, 255, 255, 45), highlight)
@@ -43,28 +43,21 @@ class Fonts:
             if pygame.font.match_font(name):
                 serif = name
                 break
-        # UI sans-serif for small readability-critical text
-        ui = None
-        for name in ("Segoe UI", "Calibri", "Arial"):
-            if pygame.font.match_font(name):
-                ui = name
-                break
-
-        self.normal      = pygame.font.SysFont(serif, 24)
-        self.small       = pygame.font.SysFont(serif, 16)
-        self.card        = pygame.font.SysFont(ui,    12)
-        self.tiny        = pygame.font.SysFont(ui,    10)
-        self.stat        = pygame.font.SysFont(ui,    16, bold=True)
+        self.normal      = pygame.font.SysFont(serif, 24, bold=True)
+        self.small       = pygame.font.SysFont(serif, 16, bold=True)
+        self.card        = pygame.font.SysFont(serif, 12, bold=True)
+        self.tiny        = pygame.font.SysFont(serif, 10, bold=True)
+        self.stat        = pygame.font.SysFont(serif, 16, bold=True)
         self.title       = pygame.font.SysFont(serif, 32, bold=True)
         self.large_title = pygame.font.SysFont(serif, 48, bold=True)
-        self.card_name   = pygame.font.SysFont(serif, 11)  # serif name on card header
+        self.card_name   = pygame.font.SysFont(serif, 11, bold=True)
 
 
 # Richer rarity gem colors
 RARITY_COLORS = {
-    "COMMON": (200, 198, 192),
-    "RARE":   (80,  160, 255),
-    "EPIC":   (210, 80,  255),
+    "COMMON": COLOR_COMMON,
+    "RARE":   COLOR_RARE,
+    "EPIC":   COLOR_EPIC,
 }
 
 # 3-stop metallic gradient [darkest, mid, highlight] for 4-layer beveled frame
@@ -72,6 +65,25 @@ RARITY_FRAME_GRADIENT = {
     "COMMON": [(90, 85, 78),   (160, 152, 140), (210, 205, 195)],
     "RARE":   [(20, 50,  130), (50,  110, 210), (120, 180, 255)],
     "EPIC":   [(80, 18,  140), (150, 40,  230), (220, 110, 255)],
+}
+
+# Human-readable prefix labels for each TriggerType shown on card text
+# User requested removing "On " prefixes and keeping just the symbol + keyword if present in text
+_TRIGGER_LABELS = {
+    "ATTACK":      "⚔",
+    "DEFEND":      "🛡",
+    "ABILITY":     "✦",
+    "GRUDGE":      "☠",
+    "RUSH":        "⚡",
+    "SURVIVOR":    "❤",
+    "LOOT":        "◈",
+    "ENTER":       "▶",
+    "DEATH":       "✝",
+    "HARVEST":     "◉",
+    "CLOSURE":     "◷",
+    "START_TURN":  "☀",
+    "RELIC":       "◆",
+    "NONE":        "",
 }
 
 # Art area gradient (top_color, bottom_color) per card type
@@ -102,8 +114,8 @@ class Renderer:
             self._art_overlay_cache[width] = ov
         return self._art_overlay_cache[width]
 
-    def draw_selection_aura(self, x, y, w, h):
-        glow_color = (255, 210, 80)
+    def draw_selection_aura(self, x, y, w, h, color=COLOR_AURA_VALID):
+        glow_color = color
         t = pygame.time.get_ticks() / 280.0
         pulse = (math.sin(t) + 1) * 0.5
         # 4-layer glow — warmer and faster pulse
@@ -113,209 +125,338 @@ class Renderer:
         pygame.draw.rect(self.screen, glow_color, (x - 1, y - 1, w + 2, h + 2), 1, border_radius=9)
 
     def draw_card(self, card, x, y, w=CARD_WIDTH, h=CARD_HEIGHT, hover=False, surface=None, show_rarity=False):
+        """Render a premium TCG-standard card at position (x,y) with given dimensions."""
         target = surface if surface else self.screen
         f = self.fonts
         ticks = pygame.time.get_ticks()
+        scale = w / CARD_WIDTH   # 1.0 for standard, <1 for small renders
 
         rarity_name = card.rarity.name if hasattr(card, "rarity") else "COMMON"
         frame_grad  = RARITY_FRAME_GRADIENT.get(rarity_name, RARITY_FRAME_GRADIENT["COMMON"])
         frame_dark, frame_mid, frame_hi = frame_grad[0], frame_grad[1], frame_grad[2]
-
-        # ── 1. STRONGER DROP SHADOW ──────────────────────────────────────
-        shadow = pygame.Surface((w + 10, h + 10), pygame.SRCALPHA)
-        pygame.draw.rect(shadow, (0, 0, 0, 110), (0, 0, w + 10, h + 10), border_radius=10)
-        target.blit(shadow, (x - 3, y + 4))
-
-        # ── 2. RARITY GLOW AURA (subtle colored rect behind frame) ───────
         r_col = RARITY_COLORS.get(rarity_name, (180, 180, 180))
-        draw_rect_alpha(target, (*r_col, 18), (x - 4, y - 4, w + 8, h + 8), border_radius=12)
+        type_name = card.card_type.name if hasattr(card, "card_type") else "UNIT"
+        is_unit = (type_name == "UNIT")
 
-        # ── 3. 4-LAYER METALLIC FRAME ─────────────────────────────────────
-        pygame.draw.rect(target, frame_dark, (x,     y,     w,     h    ), border_radius=8)
-        pygame.draw.rect(target, frame_mid,  (x + 1, y + 1, w - 2, h - 2), border_radius=7)
-        pygame.draw.rect(target, frame_hi,   (x + 2, y + 2, w - 4, h - 4), border_radius=6)
-        pygame.draw.rect(target, frame_mid,  (x + 3, y + 3, w - 6, h - 6), border_radius=5)
+        # ── 1. DROP SHADOW ────────────────────────────────────────────────
+        sh_off = max(2, int(6 * scale))
+        shadow_rect = (x + sh_off//2, y + sh_off//2, w, h)
+        draw_rect_alpha(target, (0, 0, 0, 140), shadow_rect, border_radius=12)
 
-        # ── 4. DARK INTERIOR ─────────────────────────────────────────────
-        pygame.draw.rect(target, (18, 14, 22), (x + 4, y + 4, w - 8, h - 8), border_radius=4)
-
-        # ── 5. NAME HEADER BAR ───────────────────────────────────────────
-        header_h = 20
-        header_rect = pygame.Rect(x + 4, y + 4, w - 8, header_h)
-        draw_gradient_rect(target, header_rect, (48, 40, 60), (30, 24, 40))
-
-        # Card name — LEFT-ALIGNED, warm cream, serif
-        name = card.name
-        max_name_w = w - 38  # room for cost gem on right
-        name_surf = f.card_name.render(name, True, (240, 228, 196))
-        if name_surf.get_width() > max_name_w:
-            while len(name) > 2 and f.card_name.size(name + "..")[0] > max_name_w:
-                name = name[:-1]
-            name += ".."
-            name_surf = f.card_name.render(name, True, (240, 228, 196))
-        name_sh = f.card_name.render(name, True, (0, 0, 0))
-        name_y  = y + 4 + (header_h - name_surf.get_height()) // 2
-        target.blit(name_sh,   (x + 7, name_y + 1))
-        target.blit(name_surf, (x + 6, name_y))
-
-        # Cost gem — RIGHT side of header
-        gem_cx = x + w - 4 - 10
-        gem_cy = y + 4 + header_h // 2
-        gem_r  = 10
-        pygame.draw.circle(target, (0, 0, 0),       (gem_cx + 1, gem_cy + 1), gem_r + 1)
-        pygame.draw.circle(target, (20, 80,  185),   (gem_cx,     gem_cy),     gem_r)
-        pygame.draw.circle(target, (60, 140, 255),   (gem_cx,     gem_cy),     gem_r, 1)
-        pygame.draw.circle(target, (120, 200, 255),  (gem_cx - 2, gem_cy - 2), gem_r // 3)
-        cost_surf = f.stat.render(str(card.cost), True, (255, 255, 255))
-        target.blit(cost_surf, (gem_cx - cost_surf.get_width() // 2,
-                                 gem_cy - cost_surf.get_height() // 2))
-
-        # ── 6. ART AREA — 55% of card height ─────────────────────────────
-        art_y = y + 4 + header_h + 2
-        art_h = int(h * 0.55)
-        art_rect = pygame.Rect(x + 4, art_y, w - 8, art_h)
-
-        # Art border
-        pygame.draw.rect(target, (0, 0, 0),
-                         (art_rect.x - 1, art_rect.y - 1, art_rect.w + 2, art_rect.h + 2))
-
-        type_name  = card.card_type.name if hasattr(card, "card_type") else "UNIT"
-        art_pair   = TYPE_ART_COLORS.get(type_name, ((80, 80, 80), (40, 40, 40)))
-
-        if card.name in self.assets.card_assets:
-            img   = self.assets.card_assets[card.name]
-            scale = art_rect.width / img.get_width()
-            new_h = int(img.get_height() * scale)
-            img   = pygame.transform.scale(img, (art_rect.width, new_h))
-            crop_y = max(0, (new_h - art_h) // 2)
-            target.set_clip(art_rect)
-            target.blit(img, (art_rect.x, art_rect.y - crop_y))
-            target.set_clip(None)
+        # ── 2. CARD FRAME & BACKGROUND ────────────────────────────────────
+        rect = pygame.Rect(x, y, w, h)
+        
+        # Check for custom background asset
+        bg_img = self.assets.assets.get("card_bg")
+        if bg_img:
+            # Scale background to fit card dimensions
+            scaled_bg = pygame.transform.smoothscale(bg_img, (w, h))
+            target.blit(scaled_bg, (x, y))
         else:
+            # Fallback to procedural drawing
+            # Base fill (dark)
+            pygame.draw.rect(target, (20, 18, 25), rect, border_radius=12)
+            
+            # Frame Border (Metallic Gradient Simulation)
+            pygame.draw.rect(target, frame_dark, rect, border_radius=12) # Base dark
+            
+            # Outer Frame (Dark Metallic)
+            draw_gradient_rect(target, rect, frame_mid, frame_dark)
+            
+            # Middle Frame (Lighter Metallic)
+            inner_rect = rect.inflate(-6, -6)
+            draw_gradient_rect(target, inner_rect, frame_hi, frame_mid)
+            
+            # Content Area (Dark Background)
+            content_rect = rect.inflate(-10, -10)
+            pygame.draw.rect(target, (30, 28, 35), content_rect, border_radius=6)
+            
+            # Subtle texture/noise pattern on background
+            for _ in range(20):
+                nx = x + 6 + int((w-12) * (ticks % 100 + _*7)/200) % (w-12)
+                ny = y + 6 + int((h-12) * (ticks % 130 + _*3)/200) % (h-12)
+                target.set_at((nx, ny), (40, 38, 45))
+
+        # ── 3. ARTWORK (Top-Middle) ──────────────────────────────────────
+        # TCG Style: Art is central
+        art_margin = 7
+        art_h = int(h * 0.48)
+        art_rect = pygame.Rect(x + art_margin, y + 26, w - art_margin*2, art_h)
+        
+        # Art Frame/Bevel (Gold/Silver based on rarity?)
+        # Let's use a generic dark bevel
+        if art_rect.w > 0 and art_rect.h > 0:
+            pygame.draw.rect(target, (10, 10, 10), art_rect.inflate(2, 2))
+            
+            # Fallback Background Gradient
+            art_pair = TYPE_ART_COLORS.get(type_name, ((80, 80, 80), (40, 40, 40)))
             draw_gradient_rect(target, art_rect, art_pair[0], art_pair[1])
-            # Dim type initial centered in art
-            icon_txt  = f.small.render(type_name[:1], True, (255, 255, 255))
-            icon_surf = pygame.Surface(icon_txt.get_size(), pygame.SRCALPHA)
-            icon_surf.blit(icon_txt, (0, 0))
-            icon_surf.set_alpha(50)
-            target.blit(icon_surf, (art_rect.centerx - icon_txt.get_width() // 2,
-                                    art_rect.centery - icon_txt.get_height() // 2))
 
-        # ── 7. ART GRADIENT OVERLAY + TYPE TEXT ──────────────────────────
-        ov_surf = self._get_art_overlay(art_rect.width)
-        target.blit(ov_surf, (art_rect.x, art_rect.bottom - 28))
-
-        type_str = type_name
-        if hasattr(card, "subtype") and card.subtype:
-            type_str += f" / {card.subtype.name}"
-        type_str  = type_str.upper()
-        type_surf = f.tiny.render(type_str, True, (220, 190, 120))
-        type_sh   = f.tiny.render(type_str, True, (0, 0, 0))
-        type_tx   = art_rect.right - type_surf.get_width() - 4
-        type_ty   = art_rect.bottom - type_surf.get_height() - 3
-        target.blit(type_sh,   (type_tx + 1, type_ty + 1))
-        target.blit(type_surf, (type_tx,     type_ty))
-
-        # ── 8. EFFECT / DESCRIPTION AREA (parchment) ─────────────────────
-        bottom_reserve = 22 if type_name == "UNIT" else 10
-        effect_y = art_rect.bottom + 3
-        effect_h = (y + h - 4) - effect_y - bottom_reserve
-        effect_rect = pygame.Rect(x + 5, effect_y, w - 10, max(0, effect_h))
-
-        if effect_h > 4:
-            draw_rect_alpha(target, (248, 238, 210, 210), effect_rect, border_radius=2)
-            pygame.draw.rect(target, (195, 180, 145), effect_rect, 1, border_radius=2)
-
-        # Build description text
-        desc_text = ""
-        if hasattr(card, "passives") and card.passives:
-            p_names = [p.name.replace("_", " ").title() for p in card.passives]
-            desc_text += ", ".join(p_names) + "\n"
-        if hasattr(card, "effects") and card.effects:
-            for effect in card.effects:
-                if hasattr(effect, "description"):
-                    desc_text += effect.description + "\n"
-        if not desc_text.strip() and hasattr(card, "flavor_text"):
-            desc_text = card.flavor_text
-
-        words    = desc_text.replace("\n", " \n ").split(" ")
-        lines    = []
-        cur_line = []
-        for word in words:
-            if word == "\n":
-                lines.append(" ".join(cur_line))
-                cur_line = []
-                continue
-            test = " ".join(cur_line + [word])
-            if f.card.size(test)[0] < effect_rect.w - 6:
-                cur_line.append(word)
+            # Draw Image
+            if card.name in self.assets.card_assets:
+                img = self.assets.card_assets[card.name]
+                # Scale and Crop to fill art_rect
+                img_ratio = img.get_width() / img.get_height()
+                target_ratio = art_rect.w / art_rect.h
+                
+                if img_ratio > target_ratio:
+                    # Image is wider -> scale by height
+                    new_h = art_rect.h
+                    new_w = int(new_h * img_ratio)
+                    scaled = pygame.transform.smoothscale(img, (new_w, new_h))
+                    # Center horizontally
+                    offset_x = (new_w - art_rect.w) // 2
+                    target.set_clip(art_rect)
+                    target.blit(scaled, (art_rect.x - offset_x, art_rect.y))
+                    target.set_clip(None)
+                else:
+                    # Image is taller -> scale by width
+                    new_w = art_rect.w
+                    new_h = int(new_w / img_ratio)
+                    scaled = pygame.transform.smoothscale(img, (new_w, new_h))
+                    # Center vertically
+                    offset_y = (new_h - art_rect.h) // 2
+                    target.set_clip(art_rect)
+                    target.blit(scaled, (art_rect.x, art_rect.y - offset_y))
+                    target.set_clip(None)
             else:
-                lines.append(" ".join(cur_line))
-                cur_line = [word]
-        lines.append(" ".join(cur_line))
+                # Procedural Pattern for missing art
+                cs_surf = pygame.Surface((art_rect.w, art_rect.h), pygame.SRCALPHA)
+                for ci in range(0, art_rect.w + art_rect.h, 10):
+                    pygame.draw.line(cs_surf, (255, 255, 255, 10), (ci, 0), (0, ci), 2)
+                target.blit(cs_surf, art_rect.topleft)
 
-        line_y = effect_rect.y + 3
-        for line in lines[:6]:
-            if line_y + 12 > effect_rect.bottom:
-                break
-            txt = f.card.render(line, True, (35, 28, 20))
-            target.blit(txt, (effect_rect.x + 4, line_y))
-            line_y += 12
+            # Inner Shadow on Art (Vignette)
+            draw_rect_alpha(target, (0,0,0,40), art_rect)
+            # Inner highlight border
+            pygame.draw.rect(target, (180, 180, 180), art_rect, 1)
 
-        # ── 9. ATK / DEF PILL BADGES (UNIT only) ──────────────────────────
-        if type_name == "UNIT":
-            atk = getattr(card, "attack", getattr(card, "base_attack", 0))
+        # ── 4. NAME BANNER (Top Center) ──────────────────────────────────
+        # Floating banner style
+        banner_h = 24
+        banner_y = y + 5
+        banner_w = w - 18
+        banner_x = x + 9
+        
+        # Banner Shape (Ribbon-like)
+        banner_rect = pygame.Rect(banner_x, banner_y, banner_w, banner_h)
+        
+        if banner_rect.w > 0 and banner_rect.h > 0:
+            # Banner Background (Dark transparency with gradient)
+            draw_rect_alpha(target, (10, 8, 15, 220), banner_rect, border_radius=4)
+            # Metallic rim
+            pygame.draw.rect(target, frame_hi, banner_rect, 1, border_radius=4)
+            
+            # Name Text
+            name_str = card.name
+            name_surf = f.card_name.render(name_str, True, (255, 250, 240))
+            name_sh = f.card_name.render(name_str, True, (0, 0, 0))
+            
+            # Scale down text if too long
+            target_w = banner_w - 10
+            if target_w > 0:
+                if name_surf.get_width() > target_w:
+                     name_surf = pygame.transform.smoothscale(name_surf, (target_w, name_surf.get_height()))
+                     name_sh = pygame.transform.smoothscale(name_sh, (target_w, name_sh.get_height()))
+                     
+                target.blit(name_sh, (banner_rect.centerx - name_surf.get_width()//2 + 1, banner_rect.centery - name_surf.get_height()//2 + 1))
+                target.blit(name_surf, (banner_rect.centerx - name_surf.get_width()//2, banner_rect.centery - name_surf.get_height()//2))
+
+        # ── 5. TYPE & TEXT BOX (Bottom Half) ─────────────────────────────
+        # Type Line (Just below Art)
+        type_y = art_rect.bottom + 3
+        type_h = 14
+        
+        # Type Text
+        type_str = type_name.capitalize()
+        if hasattr(card, "subtype") and card.subtype:
+            type_str += f" - {card.subtype.name.replace('_',' ').title()}"
+            
+        type_surf = f.tiny.render(type_str, True, (200, 200, 200))
+        target.blit(type_surf, (x + w//2 - type_surf.get_width()//2, type_y))
+        
+        # Description Box (Parchment area)
+        desc_y = type_y + type_h + 2
+        desc_h = (y + h - 8) - desc_y - (18 if is_unit else 4) # Reserve space for stats if unit
+        desc_rect = pygame.Rect(x + 8, desc_y, w - 16, max(0, desc_h))
+        
+        if desc_rect.h > 10 and desc_rect.w > 0:
+            # Parchment Background (Gradient)
+            # Top-down gradient for depth
+            draw_gradient_rect(target, desc_rect, (235, 230, 220), (215, 210, 200))
+            
+            # Inner Shadow/Border
+            pygame.draw.rect(target, (180, 170, 150), desc_rect, 1, border_radius=4)
+            
+            # Text Rendering
+            # Build Text
+            full_text = ""
+            if hasattr(card, "passives") and card.passives:
+                p_txt = ", ".join(p.name.replace("_", " ").title() for p in card.passives)
+                full_text += f"[{p_txt}]\n"
+                
+            if hasattr(card, "effects") and card.effects:
+                for eff in card.effects:
+                    if hasattr(eff, "description") and eff.description:
+                        # Add symbols for triggers
+                        trigger = getattr(eff, "trigger", None)
+                        t_name = getattr(trigger, "name", "NONE") if trigger else "NONE"
+                        label = _TRIGGER_LABELS.get(t_name, "")
+                        desc = eff.description
+                        if desc.lower().startswith("on "):
+                            desc = desc[3:].strip()
+                        full_text += (f"{label} {desc}" if label else desc) + "\n"
+            
+            if not full_text.strip() and hasattr(card, "flavor_text") and card.flavor_text:
+                full_text = f"_{card.flavor_text}_" # Use underscores to denote italics (logic handled below)
+
+            # Simple Word Wrap & Render
+            words = full_text.replace("\n", " \n ").split(" ")
+            lines = []
+            cur_line = []
+            max_w = desc_rect.w - 6
+            
+            for word in words:
+                if word == "\n":
+                    lines.append(" ".join(cur_line))
+                    cur_line = []
+                    continue
+                
+                test_line = " ".join(cur_line + [word])
+                if f.card.size(test_line)[0] < max_w:
+                    cur_line.append(word)
+                else:
+                    lines.append(" ".join(cur_line))
+                    cur_line = [word]
+            if cur_line: lines.append(" ".join(cur_line))
+            
+            # Render Lines
+            line_y = desc_rect.y + 4
+            line_h = 11
+            for line in lines:
+                if line_y + line_h > desc_rect.bottom - 2: break
+                
+                # Check for "Keywords" (start with symbols or [)
+                color = (20, 20, 20)
+                is_bold = False
+                if line.startswith(("[", "⚔", "🛡", "✦", "☠", "⚡")):
+                    color = (0, 0, 0)
+                    is_bold = True
+                elif line.startswith("_") and line.endswith("_"):
+                    # Flavor text
+                    line = line[1:-1]
+                    color = (80, 80, 80)
+                
+                font_to_use = f.card # Already bold-ish, but distinct color helps
+                txt_surf = font_to_use.render(line, True, color)
+                target.blit(txt_surf, (desc_rect.x + 3, line_y))
+                line_y += line_h
+
+        # ── 6. COST GEM (Top Left Corner) ────────────────────────────────
+        cost_cx, cost_cy = x + 4, y + 4
+        
+        cost_icon = self.assets.assets.get("icon_coin")
+        if cost_icon:
+            # Use Icon
+            icon_size = int(32 * scale)
+            scaled_icon = pygame.transform.smoothscale(cost_icon, (icon_size, icon_size))
+            scaled_icon.fill(COLOR_MANA_GEM, special_flags=pygame.BLEND_RGBA_MULT)
+            target.blit(scaled_icon, (x - 2, y - 2))
+            
+            # Recenter text over icon
+            cost_cx = x - 2 + icon_size // 2
+            cost_cy = y - 2 + icon_size // 2
+        else:
+            # Hexagon Shape Fallback
+            cost_size = 13
+            hex_pts = []
+            for i in range(6):
+                ang_rad = math.radians(30 + 60 * i)
+                hx = cost_cx + math.cos(ang_rad) * cost_size
+                hy = cost_cy + math.sin(ang_rad) * cost_size
+                hex_pts.append((hx, hy))
+                
+            pygame.draw.polygon(target, COLOR_MANA_GEM, hex_pts) # Yellow fill
+            # Highlight (Top-left facets)
+            pygame.draw.lines(target, (255, 230, 100), False, hex_pts[2:5], 2)
+            # Shadow (Bottom-right facets)
+            pygame.draw.lines(target, (160, 120, 10), False, hex_pts[5:] + hex_pts[:2], 2)
+        
+        # Cost Number
+        cost_str = str(card.cost)
+        cost_surf = f.normal.render(cost_str, True, (255, 255, 255))
+        cost_sh = f.normal.render(cost_str, True, (0, 0, 0))
+        target.blit(cost_sh, (cost_cx - cost_surf.get_width()//2 + 1, cost_cy - cost_surf.get_height()//2 + 1))
+        target.blit(cost_surf, (cost_cx - cost_surf.get_width()//2, cost_cy - cost_surf.get_height()//2))
+
+        # ── 7. UNIT STATS (Bottom Corners) ───────────────────────────────
+        if is_unit:
+            atk = getattr(card, "current_attack", getattr(card, "attack", getattr(card, "base_attack", 0)))
             dfe = getattr(card, "defense", getattr(card, "base_defense", 0))
+            
+            # Attack (Bottom Left)
+            atk_icon = self.assets.assets.get("icon_atk")
+            if atk_icon:
+                icon_size = int(32 * scale)
+                scaled_icon = pygame.transform.smoothscale(atk_icon, (icon_size, icon_size))
+                scaled_icon.fill(COLOR_ATK_RED, special_flags=pygame.BLEND_RGBA_MULT)
+                # Adjust position to be in corner
+                target.blit(scaled_icon, (x - 4, y + h - icon_size + 4))
+                atk_cx = x - 4 + icon_size // 2
+                atk_cy = y + h - icon_size + 4 + icon_size // 2
+            else:
+                atk_cx, atk_cy = x + 6, y + h - 6
+                # Gradient Circle
+                pygame.draw.circle(target, COLOR_ATK_RED, (atk_cx, atk_cy), 12) # Base Red
+                pygame.draw.circle(target, (220, 80, 80), (atk_cx-3, atk_cy-3), 6) # Highlight
+                pygame.draw.circle(target, (255, 255, 255), (atk_cx, atk_cy), 12, 2) # Border
+            
+            atk_str = str(atk)
+            atk_surf = f.normal.render(atk_str, True, (255, 255, 255))
+            atk_sh = f.normal.render(atk_str, True, (0, 0, 0))
+            target.blit(atk_sh, (atk_cx - atk_surf.get_width()//2 + 1, atk_cy - atk_surf.get_height()//2 + 1))
+            target.blit(atk_surf, (atk_cx - atk_surf.get_width()//2, atk_cy - atk_surf.get_height()//2))
+            
+            # Defense (Bottom Right)
+            def_icon = self.assets.assets.get("icon_def")
+            if def_icon:
+                icon_size = int(32 * scale)
+                scaled_icon = pygame.transform.smoothscale(def_icon, (icon_size, icon_size))
+                scaled_icon.fill(COLOR_DEF_BLUE, special_flags=pygame.BLEND_RGBA_MULT)
+                # Adjust position to be in corner
+                target.blit(scaled_icon, (x + w - icon_size + 4, y + h - icon_size + 4))
+                def_cx = x + w - icon_size + 4 + icon_size // 2
+                def_cy = y + h - icon_size + 4 + icon_size // 2
+            else:
+                def_cx, def_cy = x + w - 6, y + h - 6
+                # Blue Gradient
+                pygame.draw.circle(target, COLOR_DEF_BLUE, (def_cx, def_cy), 12) # Base Blue
+                pygame.draw.circle(target, (80, 120, 220), (def_cx-3, def_cy-3), 6) # Highlight
+                pygame.draw.circle(target, (255, 255, 255), (def_cx, def_cy), 12, 2) # Border
+            
+            def_str = str(dfe)
+            def_surf = f.normal.render(def_str, True, (255, 255, 255))
+            def_sh = f.normal.render(def_str, True, (0, 0, 0))
+            target.blit(def_sh, (def_cx - def_surf.get_width()//2 + 1, def_cy - def_surf.get_height()//2 + 1))
+            target.blit(def_surf, (def_cx - def_surf.get_width()//2, def_cy - def_surf.get_height()//2))
 
-            badge_h = 14
-            badge_y = y + h - 4 - badge_h
+        # ── 8. RARITY GEM (Bottom Center, Small) ─────────────────────────
+        if show_rarity or scale > 0.8:
+            # Rarity Text (Bottom Center)
+            rarity_str = rarity_name.upper()
+            rarity_surf = f.tiny.render(rarity_str, True, (255, 255, 255))
+            rarity_sh = f.tiny.render(rarity_str, True, (0, 0, 0))
+            
+            rx = x + w // 2 - rarity_surf.get_width() // 2
+            ry = y + h - 14
+            
+            target.blit(rarity_sh, (rx + 1, ry + 1))
+            target.blit(rarity_surf, (rx, ry))
 
-            # ATK badge — red pill, left side
-            atk_label = f"ATK {atk}"
-            atk_surf  = f.tiny.render(atk_label, True, (255, 255, 255))
-            atk_w     = max(atk_surf.get_width() + 8, 28)
-            atk_x     = x + 5
-            draw_rect_alpha(target, (180, 30, 30, 220),  (atk_x, badge_y, atk_w, badge_h), border_radius=7)
-            pygame.draw.rect(target, (220, 60, 60), (atk_x, badge_y, atk_w, badge_h), 1, border_radius=7)
-            target.blit(atk_surf, (atk_x + (atk_w - atk_surf.get_width()) // 2,
-                                    badge_y + (badge_h - atk_surf.get_height()) // 2))
-
-            # DEF badge — blue pill, right side
-            def_label = f"DEF {dfe}"
-            def_surf  = f.tiny.render(def_label, True, (255, 255, 255))
-            def_w     = max(def_surf.get_width() + 8, 28)
-            def_x     = x + w - 5 - def_w
-            draw_rect_alpha(target, (25, 60, 180, 220),  (def_x, badge_y, def_w, badge_h), border_radius=7)
-            pygame.draw.rect(target, (60, 110, 220), (def_x, badge_y, def_w, badge_h), 1, border_radius=7)
-            target.blit(def_surf, (def_x + (def_w - def_surf.get_width()) // 2,
-                                    badge_y + (badge_h - def_surf.get_height()) // 2))
-
-        # ── 10. RARITY GEM (always shown, 3-layer) ────────────────────────
-        gem_bx  = x + w // 2
-        gem_by  = y + h - 5
-        gem_rad = 5
-        pygame.draw.circle(target, (0, 0, 0),                             (gem_bx + 1, gem_by + 1), gem_rad + 1)
-        pygame.draw.circle(target, r_col,                                 (gem_bx,     gem_by),     gem_rad)
-        pygame.draw.circle(target, tuple(max(0, c - 40) for c in r_col), (gem_bx,     gem_by),     gem_rad, 1)
-        pygame.draw.circle(target, tuple(min(255, c + 80) for c in r_col), (gem_bx - 2, gem_by - 2), gem_rad // 2)
-        pygame.draw.circle(target, (255, 255, 255),                       (gem_bx - 2, gem_by - 2), 1)
-
-        # ── 11. EPIC SPARKLE DOTS ─────────────────────────────────────────
-        if rarity_name == "EPIC":
-            t_sec = ticks / 1000.0
-            for si in range(3):
-                angle = t_sec * 1.4 + si * (2 * math.pi / 3)
-                rad   = (w // 2) - 8
-                sx_p  = x + w // 2 + int(math.cos(angle) * rad)
-                sy_p  = y + h // 2 + int(math.sin(angle) * rad * 0.5)
-                spark_a = int((math.sin(t_sec * 3 + si) + 1) * 0.5 * 180 + 60)
-                s_surf  = pygame.Surface((4, 4), pygame.SRCALPHA)
-                pygame.draw.circle(s_surf, (220, 140, 255, spark_a), (2, 2), 2)
-                target.blit(s_surf, (sx_p - 2, sy_p - 2))
-
-        # ── 12. HOVER AURA ────────────────────────────────────────────────
+        # ── 9. HOVER EFFECT ──────────────────────────────────────────────
         if hover:
             self.draw_selection_aura(x, y, w, h)
+
 
     def draw_hud(self, coins):
         panel_w    = 130
@@ -327,16 +468,19 @@ class Renderer:
 
         coin_sprite = self.assets.get("coin")
         if coin_sprite:
-            self.screen.blit(coin_sprite, (24, 23))
+            # Tint the coin gold if it's a white template
+            coin_tinted = coin_sprite.copy()
+            coin_tinted.fill(COLOR_COIN_GOLD, special_flags=pygame.BLEND_RGBA_MULT)
+            self.screen.blit(coin_tinted, (24, 23))
             txt_x = 24 + coin_sprite.get_width() + 6
         else:
             pygame.draw.circle(self.screen, (0, 0, 0),       (39, 34), 10)
-            pygame.draw.circle(self.screen, (200, 165, 0),   (38, 33), 10)
-            pygame.draw.circle(self.screen, (255, 215, 0),   (38, 33), 10, 1)
+            pygame.draw.circle(self.screen, COLOR_COIN_SHADOW, (38, 33), 10)
+            pygame.draw.circle(self.screen, COLOR_COIN_GOLD,   (38, 33), 10, 1)
             pygame.draw.circle(self.screen, (255, 240, 120), (36, 31),  4)
             txt_x = 54
 
-        coin_txt = self.fonts.stat.render(str(coins), True, (255, 220, 60))
+        coin_txt = self.fonts.stat.render(str(coins), True, COLOR_COIN_GOLD)
         shadow   = self.fonts.stat.render(str(coins), True, (0, 0, 0))
         self.screen.blit(shadow,   (txt_x + 1, 24))
         self.screen.blit(coin_txt, (txt_x,     23))

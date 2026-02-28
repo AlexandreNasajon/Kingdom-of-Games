@@ -1,12 +1,13 @@
 import pygame
 import sys
+import asyncio
 from core.constants import *
 from core.assets import AssetManager
 from core.renderer import Fonts, Renderer
 from core.input_handler import InputHandler
 from systems.economy import Economy
 from systems.pack_system import generate_pack
-from systems.map_generator import generate_village_map, generate_npcs, generate_shop_interior, generate_ground_coins
+from systems.map_generator import generate_village_map, generate_npcs, generate_shop_interior
 from systems.save_system import save_game, load_game
 from states.title import TitleState
 from states.overworld_state import OverworldState, Deck
@@ -14,7 +15,8 @@ from states.dialogue import DialogueState
 from states.menu import MenuState
 from states.shop import ShopState
 from states.collection import CollectionState, DeckSelectState, DeckEditState
-from states.tournament import TournamentState, BattleSimState
+from states.tournament import TournamentState
+from states.stock_exchange import StockExchangeState
 from states.trade import NPCChoiceState, TradeState, PackOpenState
 from states.match_state import MatchState
 
@@ -43,8 +45,11 @@ class Game:
         self.shop_first_time = True
         self.tournament_rank = 0
         self.current_league = "Bronze"
+        self.unlocked_leagues = ["Bronze"]
+        self.expansion_released = False
         self.quest_flags = {}
         self.economy = None
+        self.meta_cards = [] # List of card names that won tournaments
 
         self.is_moving = False
         self.grid_x = 0
@@ -61,7 +66,6 @@ class Game:
         self.map_height = SCREEN_HEIGHT // TILE_SIZE
         self.tile_map = []
         self.npcs = []
-        self.ground_coins = []
         self.is_interior = False
         self.saved_overworld = None
 
@@ -93,7 +97,7 @@ class Game:
             "deck_select": DeckSelectState(self),
             "deck_edit": DeckEditState(self),
             "tournament": TournamentState(self),
-            "battle": BattleSimState(self),
+            "stock_exchange": StockExchangeState(self),
             "npc_choice": NPCChoiceState(self),
             "trade": TradeState(self),
             "pack_opening": PackOpenState(self),
@@ -110,7 +114,7 @@ class Game:
             STATE_DECK_SELECT: "deck_select",
             STATE_DECK_EDIT: "deck_edit",
             STATE_TOURNAMENT: "tournament",
-            STATE_BATTLE_SIM: "battle",
+            STATE_STOCK_EXCHANGE: "stock_exchange",
             STATE_NPC_CHOICE: "npc_choice",
             STATE_TRADE: "trade",
             STATE_PACK_OPENING: "pack_opening",
@@ -135,7 +139,6 @@ class Game:
         self.map_height = SCREEN_HEIGHT // TILE_SIZE
         self.tile_map = generate_village_map(self.map_width, self.map_height, self.asset_mgr.asset_id_map)
         self.npcs = generate_npcs(self.map_width, self.map_height, self.tile_map, self.asset_mgr.asset_id_map)
-        self.ground_coins = generate_ground_coins(self.map_width, self.map_height, self.tile_map)
 
         self.grid_x = self.map_width // 2
         self.grid_y = self.map_height // 2 + 3
@@ -170,7 +173,6 @@ class Game:
             self.saved_overworld = None
             self.tile_map = generate_village_map(self.map_width, self.map_height, self.asset_mgr.asset_id_map)
             self.npcs = generate_npcs(self.map_width, self.map_height, self.tile_map, self.asset_mgr.asset_id_map)
-            self.ground_coins = generate_ground_coins(self.map_width, self.map_height, self.tile_map)
             self.pixel_x = self.grid_x * TILE_SIZE
             self.pixel_y = self.grid_y * TILE_SIZE
             self.target_x = self.grid_x
@@ -233,6 +235,12 @@ class Game:
     def enter_arena(self):
         self.state = STATE_TOURNAMENT
 
+    def enter_stock_exchange(self):
+        se_state = self.states.get("stock_exchange")
+        if se_state:
+            se_state.enter()
+        self.state = STATE_STOCK_EXCHANGE
+
     def start_tournament_match(self):
         """Start the current tournament round as a real match."""
         opp_idx = self.tournament_round - 1
@@ -244,8 +252,20 @@ class Game:
 
     def start_match(self, opp_name=None, is_npc=False, npc_ref=None):
         deck = self.decks[self.active_deck_index] if self.decks else None
+        self.dialogue_callback = None
         if not deck or not deck.cards:
-            self.dialogue_lines = ["You need a deck with cards to duel!"]
+            self.dialogue_lines = [
+                "You need a deck with cards to duel!",
+                "Open the Menu, go to Decks, and add cards from your Collection.",
+            ]
+            self.state = STATE_DIALOGUE
+            return
+        if len(deck.cards) < 10:
+            self.dialogue_lines = [
+                f"Your deck only has {len(deck.cards)} card(s)!",
+                "Add at least 10 cards to your deck before dueling.",
+                "A stronger deck needs at least 20 cards.",
+            ]
             self.state = STATE_DIALOGUE
             return
         self.states["match"].start_match(deck.cards, opp_name, is_npc, npc_ref)
@@ -256,6 +276,19 @@ class Game:
         self.dialogue_callback = None
         self.states["npc_choice"].index = 0
         self.state = STATE_NPC_CHOICE
+
+    def give_starter_deck(self):
+        """Grant the player a curated 30-card starter deck (common units + supports).
+
+        Cards are added to the inventory AND auto-loaded into the first deck slot
+        so the player can duel immediately after the tutorial dialogue.
+        """
+        from systems.pack_system import generate_starter_deck
+        cards = generate_starter_deck()
+        self.inventory.extend(cards)
+        # Fill the first deck ("Starter Deck") with the same cards
+        if self.decks:
+            self.decks[0].cards = list(cards)
 
     def open_pack(self, pack_type):
         self.state = STATE_PACK_OPENING
@@ -277,7 +310,7 @@ class Game:
             if self.economy:
                 self.economy.on_pack_opened()
 
-    def run(self):
+    async def run(self):
         while True:
             inp = self.input_handler.poll(self.state, self.is_moving)
             state_key = self._state_map.get(self.state)
@@ -286,8 +319,9 @@ class Game:
                 self.states[state_key].draw()
             pygame.display.flip()
             self.clock.tick(FPS)
+            await asyncio.sleep(0)
 
 
 if __name__ == "__main__":
     game = Game()
-    game.run()
+    asyncio.run(game.run())

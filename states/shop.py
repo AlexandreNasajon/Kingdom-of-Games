@@ -3,7 +3,6 @@ import math
 from core.constants import *
 from core.renderer import draw_rect_alpha, draw_panel, draw_gradient_rect
 from systems.pack_system import generate_pack
-from cards import Rarity
 
 
 class ShopState:
@@ -12,6 +11,8 @@ class ShopState:
         self.index = 0
         self.tab = "packs"
         self.anim_timer = 0
+        self.scroll_offset = 0
+        self.visible_items = 12
 
     def update(self, inp):
         g = self.game
@@ -28,57 +29,82 @@ class ShopState:
                 self.index = len(items) - 1
             if self.index >= len(items):
                 self.index = 0
+            
+            # Update scroll
+            if self.index < self.scroll_offset:
+                self.scroll_offset = self.index
+            elif self.index >= self.scroll_offset + self.visible_items:
+                self.scroll_offset = self.index - self.visible_items + 1
+            
             pygame.time.wait(120)
 
         if inp["dx"] != 0 or inp.get("tab_left") or inp.get("tab_right"):
-            self.tab = "singles" if self.tab == "packs" else "packs"
+            tabs = ["packs", "singles", "sell"]
+            try:
+                idx = tabs.index(self.tab)
+            except ValueError:
+                idx = 0
+            
+            if inp.get("tab_left"):
+                idx = (idx - 1) % len(tabs)
+            else:
+                idx = (idx + 1) % len(tabs)
+            
+            self.tab = tabs[idx]
             self.index = 0
+            self.scroll_offset = 0
             pygame.time.wait(200)
 
         if inp["interact"] and items:
             item = items[self.index]
-            cost = item["cost"]
-            if g.coins >= cost:
-                g.coins -= cost
-                if "pack_type" in item:
-                    count = item.get("count", 1)
-                    all_cards = []
-                    for _ in range(count):
-                        pack = generate_pack(item["pack_type"])
-                        all_cards.extend(pack)
-                        g.inventory.extend(pack)
-                    if item.get("promo"):
-                        from systems.pack_system import get_random_card
-                        promo = get_random_card(Rarity.EPIC)
-                        all_cards.append(promo)
-                        g.inventory.append(promo)
-                    if g.economy:
-                        for _ in range(item.get("count", 1)):
-                            g.economy.on_pack_opened()
-                    g.current_pack = all_cards
-                    g.pack_selected_index = 0
-                    g.pack_zoomed = False
-                    g.state = STATE_PACK_OPENING
-                elif "card" in item:
-                    card = item["card"]
-                    g.inventory.append(card)
-                    if g.economy:
-                        g.economy.on_card_bought(card.name)
-                    npc = getattr(g, "_shop_npc", None)
-                    if npc and card in npc.inventory:
-                        npc.inventory.remove(card)
+            if self.tab == "sell":
+                # Handle Selling
+                card = item["card"]
+                sell_price = item["cost"]
+                g.coins += sell_price
+                g.inventory.remove(card)
+                if g.economy:
+                    g.economy.on_card_sold(card.name)
+            else:
+                # Handle Buying
+                cost = item["cost"]
+                if g.coins >= cost:
+                    g.coins -= cost
+                    if "pack_type" in item:
+                        count = item.get("count", 1)
+                        all_cards = []
+                        for _ in range(count):
+                            pack = generate_pack(item["pack_type"])
+                            all_cards.extend(pack)
+                            g.inventory.extend(pack)
+                        if g.economy:
+                            for _ in range(item.get("count", 1)):
+                                g.economy.on_pack_opened()
+                        g.current_pack = all_cards
+                        g.pack_selected_index = 0
+                        g.pack_zoomed = False
+                        g.state = STATE_PACK_OPENING
+                    elif "card" in item:
+                        card = item["card"]
+                        g.inventory.append(card)
+                        if g.economy:
+                            g.economy.on_card_bought(card.name)
+                        npc = getattr(g, "_shop_npc", None)
+                        if npc and card in npc.inventory:
+                            npc.inventory.remove(card)
             pygame.time.wait(200)
 
     def _get_items(self):
         g = self.game
         if self.tab == "packs":
-            return [
-                {"name": "Regular Pack (10 cards)", "cost": 5, "pack_type": "regular", "count": 1},
-                {"name": "24 Regular Packs + Promo", "cost": 120, "pack_type": "regular", "count": 24, "promo": True},
-                {"name": "Premium Pack (5 cards)", "cost": 100, "pack_type": "premium", "count": 1},
-                {"name": "20 Premium Packs + Promo", "cost": 2000, "pack_type": "premium", "count": 20, "promo": True},
+            packs = [
+                {"name": "Regular Pack (10 cards)",  "cost": 10,   "pack_type": "regular", "count": 1},
+                {"name": "24 Regular Packs",         "cost": 200,  "pack_type": "regular", "count": 24},
+                {"name": "Premium Pack (15 cards)",  "cost": 100,  "pack_type": "premium", "count": 1},
+                {"name": "24 Premium Packs",         "cost": 2000, "pack_type": "premium", "count": 24},
             ]
-        else:
+            return packs
+        elif self.tab == "singles":
             items = []
             for npc in g.npcs:
                 if npc.npc_type in ("merchant", "shop_vendor"):
@@ -87,6 +113,15 @@ class ShopState:
                         items.append({"name": f"{card.name} ({card.rarity.name})", "cost": price, "card": card})
                     g._shop_npc = npc
                     break
+            return items
+        elif self.tab == "sell":
+            items = []
+            # List player inventory for sale
+            # Group by name? For now just list all or top N
+            for card in g.inventory:
+                base_price = g.economy.get_price(card.name) if g.economy else 10
+                sell_price = max(1, int(base_price * 0.5)) # Sell for 50% market value
+                items.append({"name": f"{card.name} ({card.rarity.name})", "cost": sell_price, "card": card})
             return items
 
     def draw(self):
@@ -116,7 +151,7 @@ class ShopState:
 
         tab_y = 60
         tab_w = 120
-        for i, tab_name in enumerate(["Packs", "Singles"]):
+        for i, tab_name in enumerate(["Packs", "Singles", "Sell"]):
             is_active = (self.tab == tab_name.lower())
             tab_x = 60 + i * (tab_w + 20)
             tr = pygame.Rect(tab_x, tab_y, tab_w, 30)
@@ -133,12 +168,22 @@ class ShopState:
             screen.blit(txt, (tr.centerx - txt.get_width() // 2, tr.y + 6))
 
         items = self._get_items()
+        
+        # Calculate scroll limits
+        if self.index < self.scroll_offset:
+            self.scroll_offset = self.index
+        elif self.index >= self.scroll_offset + self.visible_items:
+            self.scroll_offset = self.index - self.visible_items + 1
+            
         start_y = 105
         row_h = 42
         list_w = SCREEN_WIDTH - 80
 
-        for i, item in enumerate(items):
-            iy = start_y + i * row_h
+        # Draw visible items
+        visible_end = min(len(items), self.scroll_offset + self.visible_items)
+        for i in range(self.scroll_offset, visible_end):
+            item = items[i]
+            iy = start_y + (i - self.scroll_offset) * row_h
             is_sel = (i == self.index)
 
             row_rect = pygame.Rect(40, iy, list_w, row_h - 4)
@@ -157,9 +202,14 @@ class ShopState:
             screen.blit(name_txt, (row_rect.x + 15, iy + 6))
 
             cost = item["cost"]
-            can_afford = g.coins >= cost
-            price_color = (80, 220, 80) if can_afford else (200, 60, 60)
-            cost_txt = r.fonts.stat.render(f"{cost} G", True, price_color)
+            if self.tab == "sell":
+                 price_color = (255, 215, 0) # Gold for selling
+                 cost_txt = r.fonts.stat.render(f"+ {cost} G", True, price_color)
+            else:
+                 can_afford = g.coins >= cost
+                 price_color = (80, 220, 80) if can_afford else (200, 60, 60)
+                 cost_txt = r.fonts.stat.render(f"{cost} G", True, price_color)
+            
             screen.blit(cost_txt, (row_rect.right - cost_txt.get_width() - 15, iy + 9))
 
         if items and self.index < len(items) and "card" in items[self.index]:

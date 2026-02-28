@@ -41,9 +41,16 @@ LEAGUES = {
         "raise": None,
         "lower": None,
     },
+    "Grand Finale": {
+        "fee": 100000,
+        "players": 64,
+        "prize": 0,
+        "raise": None,
+        "lower": None,
+    },
 }
 
-LEAGUE_ORDER = ["Bronze", "Silver", "Gold", "Platinum", "Diamond", "Kingdom Crown"]
+LEAGUE_ORDER = ["Bronze", "Silver", "Gold", "Platinum", "Diamond", "Kingdom Crown", "Grand Finale"]
 
 PRIZE_DISTRIBUTION = {1: 0.60, 2: 0.30, 3: 0.10}
 

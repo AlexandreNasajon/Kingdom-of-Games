@@ -43,11 +43,15 @@ class NPCChoiceState:
 
         if inp["interact"] and options:
             choice = options[self.index]
-            if choice == "Trade":
+            if choice == "Enter Tournament":
+                g.states["tournament"]._phase = "lobby"
+                g.state = STATE_TOURNAMENT
+            elif choice == "Trade":
                 g.state = STATE_TRADE
             elif choice == "Duel":
                 g.start_match(opp_name=npc.name, is_npc=True, npc_ref=npc)
             elif choice == "Talk":
+                g.dialogue_callback = None
                 if npc.npc_type == "clerk":
                     if not g.quest_flags.get("registered"):
                         g.quest_flags["registered"] = True
@@ -57,6 +61,10 @@ class NPCChoiceState:
                         g.dialogue_lines = list(alt) if alt else ["HOUSE CLERK: You're already registered. Good luck!"]
                 else:
                     g.dialogue_lines = list(npc.dialogue) if npc.dialogue else ["..."]
+                    # Prepend contextual guidance based on player state
+                    guidance = self._get_guidance(g, npc)
+                    if guidance:
+                        g.dialogue_lines = guidance + g.dialogue_lines
                     if npc.npc_type == "traveler" and npc.inventory:
                         card = npc.inventory.pop(0)
                         g.inventory.append(card)
@@ -81,15 +89,44 @@ class NPCChoiceState:
                 g.current_interacting_npc = None
 
     def _get_options(self, npc):
+        g = self.game
         opts = []
-        if npc.npc_type in ("merchant", "shop_vendor", "traveler", "collector"):
+        has_cards = len(g.inventory) > 0
+        if npc.npc_type == "tournament_keeper":
+            opts.append("Enter Tournament")
+        # Offer Trade whenever the NPC has cards AND the player has cards to swap
+        if getattr(npc, "inventory", None) and has_cards:
             opts.append("Trade")
-        if npc.npc_type in ("duelist", "merchant", "traveler"):
+        # Offer Duel whenever the NPC has a deck
+        if getattr(npc, "deck", None) and len(npc.deck) >= 10:
             opts.append("Duel")
         if npc.dialogue:
             opts.append("Talk")
         opts.append("Leave")
         return opts
+
+    def _get_guidance(self, g, npc):
+        """Return context-sensitive guidance lines to prepend to NPC dialogue."""
+        has_cards = len(g.inventory) > 0
+        has_deck_cards = any(len(d.cards) > 0 for d in g.decks) if g.decks else False
+
+        if not has_cards and not g.quest_flags.get("shop_visited"):
+            # Player has no cards yet — direct them to the shop
+            if npc.npc_type in ("mentor", "guard", "traveler", "collector", "duelist"):
+                return [
+                    "Psst — you don't have any cards yet!",
+                    "Head to the Bazaar tent in the south of the village.",
+                    "The shopkeeper will give you starter packs for free.",
+                ]
+        elif has_cards and not has_deck_cards:
+            # Player has cards but hasn't built a deck
+            if npc.npc_type in ("mentor", "guard", "duelist"):
+                return [
+                    "You have cards but haven't built a deck yet.",
+                    "Open the Menu and go to Decks to build one.",
+                    "You need a deck before you can duel!",
+                ]
+        return []
 
     def draw(self):
         g = self.game
@@ -186,14 +223,21 @@ class TradeState:
             return
 
         if inp["dx"] != 0 and inp["dy"] == 0:
+            # Switch sides only when the cursor reaches the outer edge of the grid
             if self.side == "npc" and inp["dx"] > 0:
-                self.side = "player"
-                pygame.time.wait(120)
-                return
+                cur_col = self.npc_cursor % cols
+                at_edge = (cur_col >= cols - 1) or (len(npc_inv) == 0) or (self.npc_cursor >= len(npc_inv) - 1)
+                if at_edge:
+                    self.side = "player"
+                    pygame.time.wait(120)
+                    return
             elif self.side == "player" and inp["dx"] < 0:
-                self.side = "npc"
-                pygame.time.wait(120)
-                return
+                cur_col = self.player_cursor % cols
+                at_edge = (cur_col == 0) or (len(player_inv) == 0)
+                if at_edge:
+                    self.side = "npc"
+                    pygame.time.wait(120)
+                    return
 
         if self.side == "npc":
             total = len(npc_inv)
@@ -235,7 +279,12 @@ class TradeState:
                 if abs(npc_val - player_val) <= 5:
                     self.confirm_mode = True
                 else:
-                    g.dialogue_lines = [f"Values too different! ({npc_val} vs {player_val})", "Pick cards within 5 coins of each other."]
+                    g.dialogue_callback = None
+                    g.dialogue_lines = [
+                        f"Values too different! ({npc_val} vs {player_val} coins)",
+                        "Pick cards within 5 coins of each other.",
+                    ]
+                    g.state = STATE_DIALOGUE
                     self.selected_npc_card = None
                     self.selected_player_card = None
             pygame.time.wait(150)

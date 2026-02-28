@@ -1,408 +1,538 @@
 import pygame
+import random
 import math
+from states.state import State
 from core.constants import *
-from core.renderer import draw_rect_alpha, draw_panel, draw_gradient_rect
-from systems.tournament_data import (
-    LEAGUES, LEAGUE_ORDER, get_league, get_next_league, calculate_prize
-)
+from core.renderer import draw_rect_alpha, draw_panel
+from cards import ALL_CARDS
+from systems.pack_system import generate_pack
 
-# ── Per-league tournament opponent names ───────────────────────────────────
-_LEAGUE_OPPONENTS = {
-    "Bronze":       ["Desert Scout",    "Dune Raider",      "Sand Warden"],
-    "Silver":       ["Silver Fox",      "Silver Viper",     "Silver Champion"],
-    "Gold":         ["Gold Knight",     "Gold Mage",        "Gold Master"],
-    "Platinum":     ["Platinum Hunter", "Platinum Sage",    "Platinum Lord"],
-    "Diamond":      ["Diamond Blade",   "Diamond Oracle",   "Diamond Emperor"],
-    "Kingdom Crown":["Crown Paladin",   "Crown Sovereign",  "Crown King"],
+# Tournament Settings
+LEAGUE_ORDER = ["Bronze", "Silver", "Gold", "Platinum", "Diamond", "Kingdom Crown"]
+
+LEAGUES = {
+    "Bronze": {
+        "fee": 10, "players": 8, "prize": 100,
+        "raise": {"common": 0.50, "rare": 0.40, "epic": 0.10},
+        "lower": {"common": -0.05, "rare": -0.04, "epic": -0.01}
+    },
+    "Silver": {
+        "fee": 20, "players": 8, "prize": 200,
+        "raise": {"common": 1.00, "rare": 0.80, "epic": 0.20},
+        "lower": {"common": -0.10, "rare": -0.08, "epic": -0.02}
+    },
+    "Gold": {
+        "fee": 50, "players": 16, "prize": 1000,
+        "raise": {"common": 2.00, "rare": 1.60, "epic": 0.40},
+        "lower": {"common": -0.20, "rare": -0.16, "epic": -0.04}
+    },
+    "Platinum": {
+        "fee": 100, "players": 16, "prize": 2000,
+        "raise": {"common": 5.00, "rare": 4.00, "epic": 1.00},
+        "lower": {"common": -0.50, "rare": -0.40, "epic": -0.10}
+    },
+    "Diamond": {
+        "fee": 200, "players": 32, "prize": 8000,
+        "raise": {"common": 10.00, "rare": 8.00, "epic": 2.00},
+        "lower": {"common": -1.00, "rare": -0.80, "epic": -0.20}
+    },
+    "Kingdom Crown": {
+        "fee": 10000, "players": 64, "prize": "The Crown",
+        "raise": {"common": 20.00, "rare": 15.00, "epic": 5.00},
+        "lower": {"common": -2.00, "rare": -1.00, "epic": -0.50}
+    }
 }
 
-# Internal phase constants
-_PHASE_LOBBY       = "lobby"        # entry screen
-_PHASE_INTER_ROUND = "inter_round"  # between matches
-_PHASE_WIN         = "win"          # tournament won
-_PHASE_LOSS        = "loss"         # eliminated
 
-
-class TournamentState:
-    """
-    3-round sequential tournament.  Each round is a real MatchState duel.
-    Flow:
-        LOBBY  → player pays → start_tournament_match()
-        MATCH  → result stored in g.tournament_last_result
-        INTER_ROUND → if rounds remain and won: next match
-                    → if all 3 done and majority won: WIN phase
-                    → if lost any round: LOSS phase
-        WIN / LOSS → press A → back to overworld
-    """
-
+class TournamentState(State):
     def __init__(self, game):
-        self.game = game
-        self._phase = _PHASE_LOBBY
-        self._confirm_timer = 0     # small delay before accepting input after a match
-        self._result_seen = False   # True once we've started displaying a round result
+        super().__init__(game)
+        self.in_lobby = True
+        self.active_league = None
+        self.participants = []
+        self.bracket = []
+        self.current_round_idx = 0
+        self.winner = None
+        self.player_eliminated = False
+        self.simulating = False
 
-    # ── public entry point ────────────────────────────────────────────────
+        self.message = ""
+        self.msg_timer = 0          # in frames (60 = 1 sec)
+        self.selected_league_idx = 0
+        self._frame_timer = 0
+
+    # ── lifecycle ──────────────────────────────────────────────────────────────
+
+    def enter(self):
+        if self.game.tournament_active:
+            self.check_match_result()
+        else:
+            self.in_lobby = True
+            self.active_league = None
+            self.bracket = []
+            self.participants = []
+
+    def exit(self):
+        pass
+
+    # ── update / input ─────────────────────────────────────────────────────────
 
     def update(self, inp):
-        g = self.game
+        self._frame_timer += 1
 
-        # Detect a fresh round result arriving (new result not yet shown to player)
-        if g.tournament_active and g.tournament_last_result is not None and not self._result_seen:
-            self._phase = _PHASE_INTER_ROUND
-            self._confirm_timer = 0
-            self._result_seen = True
+        # Frame-based message timer
+        if self.msg_timer > 0:
+            self.msg_timer -= 1
+            if self.msg_timer <= 0:
+                self.message = ""
 
-        if self._phase == _PHASE_LOBBY:
+        if self.in_lobby:
             self._update_lobby(inp)
-        elif self._phase == _PHASE_INTER_ROUND:
-            self._update_inter_round(inp)
-        elif self._phase in (_PHASE_WIN, _PHASE_LOSS):
-            self._update_result(inp)
-
-    def draw(self):
-        if self._phase == _PHASE_LOBBY:
-            self._draw_lobby()
-        elif self._phase == _PHASE_INTER_ROUND:
-            self._draw_inter_round()
-        elif self._phase == _PHASE_WIN:
-            self._draw_win()
-        elif self._phase == _PHASE_LOSS:
-            self._draw_loss()
-
-    # ── LOBBY ─────────────────────────────────────────────────────────────
+        else:
+            self._update_bracket(inp)
 
     def _update_lobby(self, inp):
-        g = self.game
         if inp["cancel"]:
-            g.state = STATE_OVERWORLD
-            pygame.time.wait(200)
-        elif inp["interact"]:
-            league = get_league(g.current_league)
-            if not league:
-                return
-            if g.coins < league["fee"]:
-                g.dialogue_lines = [f"Not enough coins! Entry fee: {league['fee']} G"]
-                g.state = STATE_DIALOGUE
-                return
-            if not g.decks or not g.decks[g.active_deck_index].cards:
-                g.dialogue_lines = ["You need a deck with cards to enter!"]
-                g.state = STATE_DIALOGUE
-                return
-            # Deduct fee and begin tournament
-            g.coins -= league["fee"]
-            g.tournament_active = True
-            g.tournament_round = 1
-            g.tournament_wins = 0
-            g.tournament_last_result = None
-            g.tournament_opponents = list(
-                _LEAGUE_OPPONENTS.get(g.current_league,
-                                      ["Round 1 Fighter", "Round 2 Champion", "Grand Finalist"])
-            )
-            g.tournament_prize = calculate_prize(g.current_league, 1)
-            self._result_seen = False
-            g.start_tournament_match()
-            pygame.time.wait(200)
-
-    def _draw_lobby(self):
-        g = self.game
-        r = g.renderer
-        screen = g.screen
-        league = get_league(g.current_league)
-
-        draw_gradient_rect(screen, (0, 0, SCREEN_WIDTH, SCREEN_HEIGHT), (12, 8, 20), (22, 14, 10))
-
-        # Trophy circle
-        cx = SCREEN_WIDTH // 2
-        ticks = pygame.time.get_ticks()
-        glow = int(80 + 40 * math.sin(ticks / 600.0))
-        draw_rect_alpha(screen, (200, 160, 0, glow), (cx - 55, 60, 110, 110), border_radius=55)
-        pygame.draw.circle(screen, (220, 170, 0), (cx, 115), 48)
-        pygame.draw.circle(screen, (180, 130, 0), (cx, 115), 40)
-        league_letter = r.fonts.title.render(g.current_league[0], True, (255, 240, 200))
-        screen.blit(league_letter, (cx - league_letter.get_width() // 2,
-                                    115 - league_letter.get_height() // 2))
-
-        title = r.fonts.title.render("HOUSE OF GLORY", True, (218, 190, 120))
-        screen.blit(title, (cx - title.get_width() // 2, 20))
-
-        panel_rect = pygame.Rect(60, 190, SCREEN_WIDTH - 120, 270)
-        draw_panel(screen, panel_rect, border_radius=10)
-
-        y = panel_rect.y + 20
-        def _line(text, color, font=None):
-            nonlocal y
-            f = font or r.fonts.normal
-            s = f.render(text, True, color)
-            screen.blit(s, (cx - s.get_width() // 2, y))
-            y += 32
-
-        _line(f"League: {g.current_league}", COLOR_HIGHLIGHT)
-        _line("3-Round Tournament", (200, 200, 200), r.fonts.small)
-        y += 8
-
-        if league:
-            can_afford = g.coins >= league["fee"]
-            fee_col = (80, 220, 80) if can_afford else (200, 60, 60)
-            _line(f"Entry Fee:  {league['fee']} G", fee_col)
-            prize = calculate_prize(g.current_league, 1)
-            _line(f"1st Prize:  {prize} G", (255, 215, 0))
-
-        y += 8
-        # Opponent preview
-        opp_list = _LEAGUE_OPPONENTS.get(g.current_league, ["?", "?", "?"])
-        opp_str = "  vs  ".join(opp_list[:3])
-        _line(opp_str, (180, 160, 130), r.fonts.small)
-
-        y += 16
-        can_enter = league and g.coins >= league["fee"] and bool(
-            g.decks and g.decks[g.active_deck_index].cards)
-        pulse = (math.sin(ticks / 350.0) + 1) * 0.5
-        btn_col = (int(80 + pulse * 120), int(200 + pulse * 55), int(80 + pulse * 120)) if can_enter else (80, 80, 80)
-        _line("[A] Enter Tournament" if can_enter else "[A] (Need deck + coins)", btn_col)
-
-        coins_txt = r.fonts.normal.render(f"Coins: {g.coins} G", True, (255, 215, 0))
-        screen.blit(coins_txt, (cx - coins_txt.get_width() // 2, panel_rect.bottom + 18))
-
-        esc = r.fonts.small.render("[B] Leave", True, COLOR_TEXT_DIM)
-        screen.blit(esc, (cx - esc.get_width() // 2, SCREEN_HEIGHT - 35))
-
-        # League ladder on left
-        self._draw_league_ladder(screen, r)
-
-    # ── INTER-ROUND ───────────────────────────────────────────────────────
-
-    def _update_inter_round(self, inp):
-        g = self.game
-        self._confirm_timer += 1
-        if self._confirm_timer < 40:
-            return   # brief pause before accepting input
-
-        if not (inp["interact"] or inp["cancel"]):
+            self.game.state = STATE_OVERWORLD
+            pygame.time.wait(150)
             return
 
-        result = g.tournament_last_result
-        g.tournament_last_result = None
-        self._result_seen = False   # ready to detect next round's result
-
-        if result == "win":
-            g.tournament_wins += 1
-
-        if result == "loss":
-            # Eliminated
-            g.tournament_active = False
-            self._phase = _PHASE_LOSS
+        n = len(LEAGUE_ORDER)
+        if inp["dy"] != 0:
+            self.selected_league_idx = (self.selected_league_idx + inp["dy"]) % n
+            pygame.time.wait(120)
             return
 
-        if g.tournament_round >= 3:
-            # All 3 rounds finished and won → tournament victory
-            prize = g.tournament_prize
-            g.coins += prize
-            g.tournament_won_league = g.current_league   # save before advancing
-            next_league = get_next_league(g.current_league)
-            if next_league:
-                g.current_league = next_league
-            g.tournament_rank += 1
-            if g.economy and g.decks and g.decks[g.active_deck_index].cards:
-                league_data = get_league(g.current_league)
-                deck_cards = g.decks[g.active_deck_index].cards
-                g.economy.on_tournament_won(league_data, deck_cards, [])
-            g.tournament_active = False
-            self._phase = _PHASE_WIN
+        if inp["interact"]:
+            league_name = LEAGUE_ORDER[self.selected_league_idx]
+            self.enter_league(league_name)
+            pygame.time.wait(150)
+
+    def _update_bracket(self, inp):
+        if inp["cancel"]:
+            if self.winner is not None or self.player_eliminated:
+                self.in_lobby = True
+                self.game.tournament_active = False
+            pygame.time.wait(150)
             return
 
-        # Advance to next round
-        g.tournament_round += 1
-        self._confirm_timer = 0
-        g.start_tournament_match()
-        pygame.time.wait(200)
-
-    def _draw_inter_round(self):
-        g = self.game
-        r = g.renderer
-        screen = g.screen
-        ticks = pygame.time.get_ticks()
-
-        draw_gradient_rect(screen, (0, 0, SCREEN_WIDTH, SCREEN_HEIGHT), (8, 6, 18), (18, 10, 8))
-
-        cx = SCREEN_WIDTH // 2
-        title = r.fonts.title.render("TOURNAMENT", True, (218, 190, 120))
-        screen.blit(title, (cx - title.get_width() // 2, 25))
-
-        # Round pip indicators
-        pip_y = 80
-        pip_spacing = 60
-        pip_start = cx - (3 - 1) * pip_spacing // 2
-        for i in range(3):
-            px = pip_start + i * pip_spacing
-            rnd = i + 1
-            if rnd < g.tournament_round:
-                col = (0, 200, 0)
-                pygame.draw.circle(screen, col, (px, pip_y), 14)
-                check = r.fonts.small.render("W", True, (255, 255, 255))
-                screen.blit(check, (px - check.get_width() // 2, pip_y - check.get_height() // 2))
-            elif rnd == g.tournament_round:
-                pulse = (math.sin(ticks / 300.0) + 1) * 0.5
-                col = (int(200 + pulse * 55), int(200 + pulse * 15), 0)
-                pygame.draw.circle(screen, col, (px, pip_y), 14)
-                n = r.fonts.small.render(str(rnd), True, (255, 255, 255))
-                screen.blit(n, (px - n.get_width() // 2, pip_y - n.get_height() // 2))
+        if inp["interact"]:
+            if self.winner is not None or self.player_eliminated:
+                self.in_lobby = True
+                self.game.tournament_active = False
             else:
-                pygame.draw.circle(screen, (60, 60, 60), (px, pip_y), 14)
-                n = r.fonts.small.render(str(rnd), True, (120, 120, 120))
-                screen.blit(n, (px - n.get_width() // 2, pip_y - n.get_height() // 2))
-            if i < 2:
-                line_col = (0, 200, 0) if rnd < g.tournament_round else (60, 60, 60)
-                pygame.draw.line(screen, line_col, (px + 15, pip_y), (px + pip_spacing - 15, pip_y), 2)
+                self._try_start_or_advance()
+            pygame.time.wait(150)
 
-        # Result panel
-        panel = pygame.Rect(60, 115, SCREEN_WIDTH - 120, 200)
-        draw_panel(screen, panel, border_radius=10)
+    def _try_start_or_advance(self):
+        if self.current_round_idx >= len(self.bracket):
+            return
+        matches = self.bracket[self.current_round_idx]
+        player_match = None
+        for m in matches:
+            if (m["p1"] == 0 or m["p2"] == 0) and m["winner"] is None:
+                player_match = m
+                break
 
-        result = g.tournament_last_result
-        opp_idx = g.tournament_round - 1
-        opp_name = (g.tournament_opponents[opp_idx]
-                    if 0 <= opp_idx < len(g.tournament_opponents)
-                    else f"Round {g.tournament_round} Opponent")
+        if player_match:
+            opp_id = player_match["p2"] if player_match["p1"] == 0 else player_match["p1"]
+            opp_data = self.participants[opp_id]
 
-        if result == "win":
-            res_col = (80, 240, 80)
-            res_text = "VICTORY!"
+            player_deck = []
+            if self.game.decks and 0 <= self.game.active_deck_index < len(self.game.decks):
+                player_deck = self.game.decks[self.game.active_deck_index]
+
+            match_state = self.game.states.get("match")
+            if match_state:
+                match_state.start_match(
+                    player_deck_templates=player_deck,
+                    opp_name=opp_data["name"],
+                    is_npc=True,
+                    npc_ref=None,
+                    opponent_deck=opp_data["deck"]
+                )
+            self.game.tournament_active = True
+            self.game.state = STATE_MATCH
         else:
-            res_col = (240, 80, 80)
-            res_text = "DEFEAT"
+            self.advance_round()
 
-        res_surf = r.fonts.title.render(res_text, True, res_col)
-        screen.blit(res_surf, (cx - res_surf.get_width() // 2, panel.y + 20))
+    # ── game logic ─────────────────────────────────────────────────────────────
 
-        vs_line = r.fonts.normal.render(
-            f"Round {g.tournament_round}  vs  {opp_name}", True, (200, 185, 155))
-        screen.blit(vs_line, (cx - vs_line.get_width() // 2, panel.y + 75))
+    def generate_ai_deck(self, league_name):
+        deck = []
+        if league_name == "Bronze":
+            deck = generate_pack("regular") + generate_pack("regular")
+        elif league_name == "Silver":
+            deck = generate_pack("regular") * 3
+        elif league_name == "Gold":
+            deck = generate_pack("regular") * 2 + generate_pack("premium")
+        elif league_name == "Platinum":
+            deck = generate_pack("regular") * 2 + generate_pack("premium") * 2
+        elif league_name == "Diamond":
+            deck = generate_pack("regular") + generate_pack("premium") * 4
+        elif league_name == "Kingdom Crown":
+            deck = generate_pack("premium") * 6
+        else:
+            deck = generate_pack("regular") * 2
 
-        wins_surf = r.fonts.normal.render(
-            f"Wins: {g.tournament_wins + (1 if result == 'win' else 0)}  /  Round {g.tournament_round} of 3",
-            True, (180, 160, 130))
-        screen.blit(wins_surf, (cx - wins_surf.get_width() // 2, panel.y + 115))
+        if self.game.meta_cards and len(deck) > 0:
+            num_replacements = min(len(deck), len(deck) // 5)
+            for _ in range(num_replacements):
+                meta_name = random.choice(self.game.meta_cards)
+                card = next((c for c in ALL_CARDS if c.name == meta_name), None)
+                if card:
+                    deck[random.randint(0, len(deck) - 1)] = card
 
-        # Next action hint
-        if self._confirm_timer >= 40:
-            if result == "win" and g.tournament_round < 3:
-                hint = "[A] Continue to Round " + str(g.tournament_round + 1)
-            elif result == "win" and g.tournament_round >= 3:
-                hint = "[A] Claim Trophy!"
+        return deck
+
+    def enter_league(self, league_name):
+        if league_name not in self.game.unlocked_leagues:
+            self.message = "League Locked!"
+            self.msg_timer = 120
+            return
+
+        data = LEAGUES[league_name]
+        fee = data["fee"]
+
+        if self.game.coins < fee:
+            self.message = f"Not enough coins! Need {fee}."
+            self.msg_timer = 120
+            return
+
+        self.game.coins -= fee
+        self.active_league = league_name
+        self.in_lobby = False
+        self.player_eliminated = False
+        self.winner = None
+        self.current_round_idx = 0
+
+        self.participants = []
+        player_deck = []
+        if self.game.decks and 0 <= self.game.active_deck_index < len(self.game.decks):
+            player_deck = self.game.decks[self.game.active_deck_index]
+
+        self.participants.append({"id": 0, "name": "Player", "deck": player_deck, "is_player": True})
+
+        for i in range(1, data["players"]):
+            self.participants.append({
+                "id": i,
+                "name": f"Duelist {i}",
+                "deck": self.generate_ai_deck(league_name),
+                "is_player": False
+            })
+
+        self.generate_bracket()
+
+    def generate_bracket(self):
+        self.bracket = []
+        current_ids = [p["id"] for p in self.participants]
+        random.shuffle(current_ids)
+
+        matches = []
+        for i in range(0, len(current_ids), 2):
+            p1 = current_ids[i]
+            if i + 1 < len(current_ids):
+                p2 = current_ids[i + 1]
+                matches.append({"p1": p1, "p2": p2, "winner": None})
+
+        self.bracket.append(matches)
+
+    def check_match_result(self):
+        if self.current_round_idx >= len(self.bracket):
+            return
+        matches = self.bracket[self.current_round_idx]
+        player_match = None
+        for m in matches:
+            if m["p1"] == 0 or m["p2"] == 0:
+                player_match = m
+                break
+
+        if player_match:
+            last_result = getattr(self.game, "tournament_last_result", None)
+            if last_result == "win":
+                player_match["winner"] = 0
+                self.message = "Victory!"
             else:
-                hint = "[A] Leave Tournament"
-            pulse = (math.sin(ticks / 400.0) + 1) * 0.5
-            hint_col = (int(180 + pulse * 75), int(220 + pulse * 35), int(100 + pulse * 80))
-            hint_surf = r.fonts.normal.render(hint, True, hint_col)
-            screen.blit(hint_surf, (cx - hint_surf.get_width() // 2, panel.bottom + 30))
+                opp_id = player_match["p2"] if player_match["p1"] == 0 else player_match["p1"]
+                player_match["winner"] = opp_id
+                self.player_eliminated = True
+                self.message = "Defeat!"
 
-    # ── FINAL RESULT (WIN) ────────────────────────────────────────────────
+            self.msg_timer = 120
+            self.advance_round()
 
-    def _update_result(self, inp):
-        g = self.game
-        if inp["interact"] or inp["cancel"]:
-            self._phase = _PHASE_LOBBY
-            g.state = STATE_OVERWORLD
-            pygame.time.wait(200)
+    def advance_round(self):
+        if self.current_round_idx >= len(self.bracket):
+            return
+        matches = self.bracket[self.current_round_idx]
+        winners = []
 
-    def _draw_win(self):
-        g = self.game
-        r = g.renderer
-        screen = g.screen
-        ticks = pygame.time.get_ticks()
-        cx = SCREEN_WIDTH // 2
+        for m in matches:
+            if m["winner"] is None:
+                if m["p1"] != 0 and m["p2"] != 0:
+                    m["winner"] = random.choice([m["p1"], m["p2"]])
+            if m["winner"] is not None:
+                winners.append(m["winner"])
 
-        draw_gradient_rect(screen, (0, 0, SCREEN_WIDTH, SCREEN_HEIGHT), (10, 20, 5), (30, 50, 10))
-
-        # Animated trophy
-        bob = math.sin(ticks / 500.0) * 5
-        glow = int(100 + 80 * math.sin(ticks / 400.0))
-        draw_rect_alpha(screen, (255, 215, 0, glow), (cx - 65, int(70 + bob) - 10, 130, 130), border_radius=65)
-        pygame.draw.circle(screen, (255, 215, 0), (cx, int(130 + bob)), 55)
-        pygame.draw.circle(screen, (180, 130, 0), (cx, int(130 + bob)), 44)
-        trophy = r.fonts.large_title.render("1st", True, (255, 255, 200))
-        screen.blit(trophy, (cx - trophy.get_width() // 2,
-                              int(130 + bob) - trophy.get_height() // 2))
-
-        title = r.fonts.large_title.render("CHAMPION!", True, (255, 220, 80))
-        screen.blit(title, (cx - title.get_width() // 2, 210))
-
-        won_league = g.tournament_won_league or g.current_league
-        sub = r.fonts.normal.render(
-            f"{won_league} Trophy Earned!", True, (200, 200, 100))
-        screen.blit(sub, (cx - sub.get_width() // 2, 265))
-
-        prize_surf = r.fonts.normal.render(
-            f"Prize: {g.tournament_prize} G  •  Rank: {g.tournament_rank}", True, (255, 215, 0))
-        screen.blit(prize_surf, (cx - prize_surf.get_width() // 2, 305))
-
-        # Show promotion only if actually advanced
-        if g.tournament_won_league and g.current_league != g.tournament_won_league:
-            promo = r.fonts.small.render(
-                f"Promoted from {g.tournament_won_league} to {g.current_league}!", True, (100, 220, 100))
-            screen.blit(promo, (cx - promo.get_width() // 2, 345))
-
-        pulse = (math.sin(ticks / 350.0) + 1) * 0.5
-        cont_col = (int(150 + pulse * 105), int(210 + pulse * 45), int(100 + pulse * 80))
-        cont = r.fonts.normal.render("[A] Return to World", True, cont_col)
-        screen.blit(cont, (cx - cont.get_width() // 2, SCREEN_HEIGHT - 50))
-
-    def _draw_loss(self):
-        g = self.game
-        r = g.renderer
-        screen = g.screen
-        ticks = pygame.time.get_ticks()
-        cx = SCREEN_WIDTH // 2
-
-        draw_gradient_rect(screen, (0, 0, SCREEN_WIDTH, SCREEN_HEIGHT), (20, 5, 5), (10, 2, 2))
-
-        title = r.fonts.large_title.render("ELIMINATED", True, (200, 60, 60))
-        screen.blit(title, (cx - title.get_width() // 2, 140))
-
-        sub = r.fonts.normal.render(
-            f"Round {g.tournament_round}  —  {g.tournament_wins} win(s)", True, (170, 130, 130))
-        screen.blit(sub, (cx - sub.get_width() // 2, 210))
-
-        msg = r.fonts.normal.render(
-            "Train harder and try again.", True, (150, 130, 120))
-        screen.blit(msg, (cx - msg.get_width() // 2, 260))
-
-        pulse = (math.sin(ticks / 400.0) + 1) * 0.5
-        cont_col = (int(150 + pulse * 80), int(100 + pulse * 40), int(100 + pulse * 40))
-        cont = r.fonts.normal.render("[A] Return to World", True, cont_col)
-        screen.blit(cont, (cx - cont.get_width() // 2, SCREEN_HEIGHT - 50))
-
-    # ── Helpers ───────────────────────────────────────────────────────────
-
-    def _draw_league_ladder(self, screen, r):
-        g = self.game
-        try:
-            idx_current = LEAGUE_ORDER.index(g.current_league)
-        except ValueError:
-            idx_current = 0
-        y = SCREEN_HEIGHT - 22 - len(LEAGUE_ORDER) * 16
-        for i, lname in enumerate(LEAGUE_ORDER):
-            if i < idx_current:
-                col = (0, 180, 0)
-                marker = "+"
-            elif i == idx_current:
-                col = (255, 215, 0)
-                marker = ">"
+        if len(winners) == len(matches):
+            if len(winners) == 1:
+                self.winner = winners[0]
+                self.end_tournament()
             else:
-                col = (60, 60, 60)
-                marker = "-"
-            dot = r.fonts.tiny.render(f"{marker} {lname}", True, col)
-            screen.blit(dot, (18, y + i * 16))
+                next_matches = []
+                for i in range(0, len(winners), 2):
+                    if i + 1 < len(winners):
+                        next_matches.append({"p1": winners[i], "p2": winners[i + 1], "winner": None})
 
+                self.bracket.append(next_matches)
+                self.current_round_idx += 1
 
-# ── Legacy stub kept so existing imports don't break ─────────────────────
-class BattleSimState:
-    """Replaced by real 3-round TournamentState.  Kept as no-op stub."""
-    def __init__(self, game):
-        self.game = game
+                if self.player_eliminated:
+                    self.advance_round()
 
-    def update(self, inp):
-        self.game.state = STATE_TOURNAMENT
+    def end_tournament(self):
+        self.game.tournament_active = False
+
+        data = LEAGUES[self.active_league]
+        prize_pool = data["players"] * data["fee"]
+        reward = 0
+
+        if self.winner == 0:
+            reward = int(prize_pool * 0.60)
+            self.message = f"Champion! Won {reward}g"
+            self.msg_timer = 300
+
+            try:
+                idx = LEAGUE_ORDER.index(self.active_league)
+                if idx + 1 < len(LEAGUE_ORDER):
+                    next_league = LEAGUE_ORDER[idx + 1]
+                    if next_league not in self.game.unlocked_leagues:
+                        self.game.unlocked_leagues.append(next_league)
+            except ValueError:
+                pass
+
+            if self.active_league == "Kingdom Crown":
+                self.game.expansion_released = True
+
+        elif self.player_eliminated:
+            last_round = self.bracket[-1]
+            is_runner_up = any(m["p1"] == 0 or m["p2"] == 0 for m in last_round)
+
+            if is_runner_up:
+                reward = int(prize_pool * 0.30)
+                self.message = f"Runner-up! Won {reward}g"
+            elif len(self.bracket) >= 2:
+                semi_round = self.bracket[-2]
+                is_semi = any(m["p1"] == 0 or m["p2"] == 0 for m in semi_round)
+                if is_semi:
+                    reward = int(prize_pool * 0.10)
+                    self.message = f"Top 4! Won {reward}g"
+                else:
+                    self.message = "Eliminated."
+            else:
+                self.message = "Eliminated."
+
+            self.msg_timer = 240
+
+        if reward > 0:
+            self.game.coins += reward
+
+        # Price changes
+        net_changes = {}
+        active_changes = self.get_tournament_changes(self.active_league, self.winner, self.bracket)
+        for name, pct in active_changes.items():
+            net_changes[name] = net_changes.get(name, 0.0) + pct
+
+        for lname in LEAGUES:
+            if lname == self.active_league:
+                continue
+            sim_changes = self.get_simulated_changes(lname)
+            for name, pct in sim_changes.items():
+                net_changes[name] = net_changes.get(name, 0.0) + pct
+
+        if self.game.economy:
+            self.game.economy.apply_net_price_changes(net_changes)
+
+        # Update meta
+        if self.winner is not None and self.winner < len(self.participants):
+            winning_deck = self.participants[self.winner]["deck"]
+            winning_names = [c.name for c in winning_deck]
+            self.game.meta_cards.extend(winning_names)
+            if len(self.game.meta_cards) > 200:
+                self.game.meta_cards = self.game.meta_cards[-200:]
+
+    def get_tournament_changes(self, league_name, winner_id, bracket_data):
+        if winner_id is None or winner_id >= len(self.participants):
+            return {}
+        winning_deck = self.participants[winner_id]["deck"]
+        losing_decks = []
+
+        all_ids = set(p["id"] for p in self.participants)
+        num_p = len(self.participants)
+
+        if num_p <= 8:
+            if bracket_data:
+                r1 = bracket_data[0]
+                for m in r1:
+                    if m["winner"] is not None:
+                        loser = m["p1"] if m["winner"] == m["p2"] else m["p2"]
+                        losing_decks.append(self.participants[loser]["deck"])
+        else:
+            qf_idx = max(0, len(bracket_data) - 3)
+            if qf_idx < len(bracket_data):
+                qf_matches = bracket_data[qf_idx]
+                top_8_ids = set()
+                for m in qf_matches:
+                    top_8_ids.add(m["p1"])
+                    top_8_ids.add(m["p2"])
+                for pid in all_ids:
+                    if pid not in top_8_ids:
+                        losing_decks.append(self.participants[pid]["deck"])
+
+        if self.game.economy:
+            return self.game.economy.calculate_tournament_changes(LEAGUES[league_name], winning_deck, losing_decks)
+        return {}
+
+    def get_simulated_changes(self, league_name):
+        data = LEAGUES[league_name]
+        num_players = data["players"]
+        decks = [self.generate_ai_deck(league_name) for _ in range(num_players)]
+        winner_idx = random.randint(0, num_players - 1)
+        winning_deck = decks[winner_idx]
+
+        num_losers = num_players // 2 if num_players <= 8 else num_players - 8
+        loser_indices = [i for i in range(num_players) if i != winner_idx]
+        random.shuffle(loser_indices)
+        losing_decks = [decks[i] for i in loser_indices[:num_losers]]
+
+        if self.game.economy:
+            return self.game.economy.calculate_tournament_changes(data, winning_deck, losing_decks)
+        return {}
+
+    # ── draw ───────────────────────────────────────────────────────────────────
 
     def draw(self):
-        pass
+        screen = self.game.screen
+        screen.fill((10, 10, 20))
+
+        if self.in_lobby:
+            self._draw_lobby(screen)
+        else:
+            self._draw_bracket(screen)
+
+    def _draw_lobby(self, screen):
+        r = self.game.renderer
+
+        # Title
+        title = r.fonts.title.render("House of Glory", True, (255, 215, 0))
+        screen.blit(title, (SCREEN_WIDTH // 2 - title.get_width() // 2, 14))
+
+        # Hint
+        hint = r.fonts.tiny.render("▲ ▼ navigate   A select   B back", True, (80, 80, 100))
+        screen.blit(hint, (SCREEN_WIDTH - hint.get_width() - 10, 18))
+
+        # Coin display
+        coin_s = r.fonts.small.render(f"Coins: {self.game.coins}g", True, (255, 215, 0))
+        screen.blit(coin_s, (14, 18))
+
+        y = 60
+        for i, name in enumerate(LEAGUE_ORDER):
+            unlocked = name in self.game.unlocked_leagues
+            is_sel = (i == self.selected_league_idx)
+            data = LEAGUES[name]
+
+            row_col = (40, 30, 10, 200) if is_sel else (20, 20, 30, 160)
+            border_col = (200, 170, 30) if is_sel else ((180, 180, 180) if unlocked else (60, 60, 60))
+            draw_rect_alpha(screen, row_col, (14, y, SCREEN_WIDTH - 28, 46), border_radius=4)
+            pygame.draw.rect(screen, border_col, (14, y, SCREEN_WIDTH - 28, 46), 1, border_radius=4)
+
+            text_col = (255, 230, 100) if is_sel else ((200, 200, 200) if unlocked else (70, 70, 70))
+
+            prize_str = str(data["prize"]) + ("g" if isinstance(data["prize"], int) else "")
+            label = f"{name} League   Fee: {data['fee']}g   Prize: {prize_str}"
+            txt = r.fonts.small.render(label, True, text_col)
+            screen.blit(txt, (28, y + 14))
+
+            if not unlocked:
+                lock = r.fonts.small.render("LOCKED", True, (160, 40, 40))
+                screen.blit(lock, (SCREEN_WIDTH - lock.get_width() - 28, y + 14))
+
+            y += 54
+
+        if self.message:
+            msg_col = (255, 80, 80) if "Locked" in self.message or "enough" in self.message else (80, 220, 80)
+            msg_s = r.fonts.normal.render(self.message, True, msg_col)
+            screen.blit(msg_s, (SCREEN_WIDTH // 2 - msg_s.get_width() // 2, SCREEN_HEIGHT - 30))
+
+    def _draw_bracket(self, screen):
+        r = self.game.renderer
+
+        title_text = f"{self.active_league} - Round {self.current_round_idx + 1}"
+        title = r.fonts.normal.render(title_text, True, (255, 255, 255))
+        screen.blit(title, (SCREEN_WIDTH // 2 - title.get_width() // 2, 10))
+
+        coin_s = r.fonts.small.render(f"Coins: {self.game.coins}g", True, (255, 215, 0))
+        screen.blit(coin_s, (14, 10))
+
+        if self.current_round_idx < len(self.bracket):
+            matches = self.bracket[self.current_round_idx]
+            y = 44
+            row_h = 26
+            max_visible = (SCREEN_HEIGHT - 110) // row_h
+
+            for m in matches[:max_visible]:
+                p1_name = self.participants[m["p1"]]["name"]
+                p2_name = self.participants[m["p2"]]["name"]
+
+                if m["winner"] is not None:
+                    c1 = (80, 220, 80) if m["winner"] == m["p1"] else (100, 100, 100)
+                    c2 = (80, 220, 80) if m["winner"] == m["p2"] else (100, 100, 100)
+                else:
+                    c1 = c2 = (200, 200, 200)
+
+                vs_s = r.fonts.small.render(f"{p1_name}  vs  {p2_name}", True, (180, 170, 150))
+                n1 = r.fonts.small.render(p1_name, True, c1)
+                n2 = r.fonts.small.render(p2_name, True, c2)
+                vs = r.fonts.small.render(" vs ", True, (120, 110, 90))
+
+                cx = 20
+                screen.blit(n1, (cx, y))
+                cx += n1.get_width()
+                screen.blit(vs, (cx, y))
+                cx += vs.get_width()
+                screen.blit(n2, (cx, y))
+
+                if m["winner"] is not None:
+                    w_name = self.participants[m["winner"]]["name"]
+                    w_s = r.fonts.small.render(f"→ {w_name}", True, (255, 215, 0))
+                    screen.blit(w_s, (SCREEN_WIDTH // 2 + 10, y))
+
+                y += row_h
+
+            # Start Match button
+            if not self.winner and not self.player_eliminated:
+                has_match = any(
+                    (m["p1"] == 0 or m["p2"] == 0) and m["winner"] is None
+                    for m in matches
+                )
+                if has_match:
+                    btn_y = SCREEN_HEIGHT - 52
+                    draw_rect_alpha(screen, (20, 60, 20, 200), (SCREEN_WIDTH // 2 - 120, btn_y, 240, 36), border_radius=6)
+                    pygame.draw.rect(screen, (60, 200, 60), (SCREEN_WIDTH // 2 - 120, btn_y, 240, 36), 1, border_radius=6)
+                    btn_s = r.fonts.normal.render("START MATCH  [A]", True, (80, 255, 80))
+                    screen.blit(btn_s, (SCREEN_WIDTH // 2 - btn_s.get_width() // 2, btn_y + 8))
+                else:
+                    adv_s = r.fonts.small.render("Advance Round  [A]", True, (200, 200, 100))
+                    screen.blit(adv_s, (SCREEN_WIDTH // 2 - adv_s.get_width() // 2, SCREEN_HEIGHT - 44))
+
+        if self.winner is not None:
+            w_name = self.participants[self.winner]["name"]
+            champ_s = r.fonts.title.render(f"Champion: {w_name}", True, (255, 215, 0))
+            screen.blit(champ_s, (SCREEN_WIDTH // 2 - champ_s.get_width() // 2, SCREEN_HEIGHT // 2 - 20))
+            cont_s = r.fonts.small.render("[A] or [B] to return", True, (160, 150, 120))
+            screen.blit(cont_s, (SCREEN_WIDTH // 2 - cont_s.get_width() // 2, SCREEN_HEIGHT // 2 + 20))
+
+        if self.message:
+            msg_col = (80, 220, 80) if "Victory" in self.message or "Champion" in self.message or "Won" in self.message else (255, 80, 80)
+            msg_s = r.fonts.normal.render(self.message, True, msg_col)
+            screen.blit(msg_s, (SCREEN_WIDTH // 2 - msg_s.get_width() // 2, SCREEN_HEIGHT - 28))

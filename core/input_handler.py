@@ -52,12 +52,19 @@ class InputHandler:
             "tab_right": False,
             "shoulder_l": False,
             "shoulder_r": False,
+            "mouse_clicked": False,
+            "mouse_pos": (0, 0),
         }
 
         for event in events:
             if event.type == pygame.QUIT:
                 pygame.quit()
                 raise SystemExit
+
+            if event.type == pygame.MOUSEBUTTONDOWN:
+                if event.button == 1:   # left click
+                    data["mouse_clicked"] = True
+                    data["mouse_pos"] = event.pos
 
             if event.type == pygame.JOYDEVICEADDED:
                 self._init_joysticks()

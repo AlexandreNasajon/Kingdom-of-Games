@@ -32,6 +32,7 @@ class MenuState:
             elif self.index == 2:
                 from systems.save_system import save_game
                 save_game(g)
+                g.dialogue_callback = None
                 g.dialogue_lines = ["Game Saved!"]
                 g.state = STATE_DIALOGUE
             elif self.index == 3:
