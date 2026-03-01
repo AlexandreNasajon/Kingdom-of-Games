@@ -8,7 +8,7 @@ from enums import CardType, CardSubtype, Rarity, Phase, StatusEffect, TriggerTyp
 from actions import ChooseOptionAction, Action
 
 
-def _request_choice(game, kind, candidates, count, prompt, callback, prefer="best", revealed=None):
+def _request_choice(game, kind, candidates, count, prompt, callback, prefer="best", revealed=None, min_count=None):
     """Post a ChoiceRequest onto the engine, or immediately auto-resolve for AI.
 
     revealed: optional full list of cards to display in the gallery (candidates is
@@ -18,10 +18,13 @@ def _request_choice(game, kind, candidates, count, prompt, callback, prefer="bes
     from systems.match_engine import ChoiceRequest
     if not candidates:
         return
+    max_count = max(0, min(count, len(candidates)))
+    req_min = max_count if min_count is None else max(0, min(min_count, max_count))
     game.pending_choice = ChoiceRequest(
         kind=kind,
         candidates=list(candidates),
-        count=count,
+        count=max_count,
+        min_count=req_min,
         prompt=prompt,
         callback=callback,
         prefer=prefer,
@@ -202,12 +205,29 @@ class CardInstance:
 # --- Effect Factories ---
 
 def eff_composite(effects_list):
-    def fn(game, source, controller, **kwargs):
-        for eff in effects_list:
+    """Run a sequence of effects, properly chaining through any pending choices.
+
+    When an intermediate effect posts a pending_choice, the remaining effects are
+    wrapped into the choice callback so they fire after the player resolves the
+    choice — rather than being silently abandoned.
+    """
+    def _run(game, source, controller, remaining, **kwargs):
+        while remaining:
+            eff = remaining.pop(0)
             eff(game, source, controller, **kwargs)
-            # Stop if a choice was posted — the callback will chain remaining effects
-            if game.pending_choice is not None:
-                break
+            if game.pending_choice is not None and remaining:
+                # Wrap the posted callback so remaining effects fire after resolution
+                orig_cb = game.pending_choice.callback
+                rest = list(remaining)
+                remaining.clear()
+                def _wrap(chosen, _orig=orig_cb, _rest=rest,
+                          _g=game, _s=source, _c=controller, _kw=kwargs):
+                    _orig(chosen)
+                    _run(_g, _s, _c, list(_rest), **_kw)
+                game.pending_choice.callback = _wrap
+
+    def fn(game, source, controller, **kwargs):
+        _run(game, source, controller, list(effects_list), **kwargs)
     return fn
 
 def eff_pay_life_draw(life_cost: int, draw_count: int):
@@ -429,7 +449,7 @@ def eff_play_from_hand_free(subtype_name=None, card_type=None):
             candidates = [c for c in candidates if c.card_type == card_type]
         if subtype_name:
             candidates = [c for c in candidates if subtype_name.lower() in c.subtype.value.lower() or subtype_name.lower() in c.name.lower()]
-        candidates = [c for c in candidates if c.card_type in (CardType.UNIT, CardType.RELIC)]
+        candidates = [c for c in candidates if c.card_type in (CardType.UNIT, CardType.SUPPORT)]
         if not candidates:
             return
 
@@ -439,8 +459,9 @@ def eff_play_from_hand_free(subtype_name=None, card_type=None):
                 controller.hand.remove(card)
                 if card.card_type == CardType.UNIT:
                     controller.field_units.append(card)
-                elif card.card_type == CardType.RELIC:
-                    controller.field_relics.append(card)
+                elif card.card_type == CardType.SUPPORT:
+                    game._fire_trigger_card(controller, card, TriggerType.ENTER)
+                    controller.graveyard.append(card)
                 game.log("PLAY_FREE", {"card": card.name})
 
         if pidx == 0:
@@ -629,8 +650,10 @@ def eff_reveal_top_deploy(look=1, deploy_count=1, cost_max=100):
             max_sel = min(len(valid_targets), deploy_count)
             cost_str = f" (cost ≤{cost_max})" if cost_max < 100 else ""
             prompt = f"Reveal top {available}: deploy up to {max_sel} unit{cost_str} — greyed cards can't be deployed"
-            _request_choice(game, "target_deck", valid_targets, max_sel, prompt, _apply,
-                            prefer="best", revealed=list(top_cards))
+            _request_choice(
+                game, "target_deck", valid_targets, max_sel, prompt, _apply,
+                prefer="best", revealed=list(top_cards), min_count=0
+            )
         else:
             _apply(random.sample(valid_targets, min(len(valid_targets), deploy_count)))
     return fn
@@ -646,8 +669,9 @@ def eff_play_top_deck_free():
         
         if card.card_type == CardType.UNIT:
             controller.field_units.append(card)
-        elif card.card_type == CardType.RELIC:
-            controller.field_relics.append(card)
+        elif card.card_type == CardType.SUPPORT:
+            game._fire_trigger_card(controller, card, TriggerType.ENTER)
+            controller.graveyard.append(card)
         game.log("PLAY_TOP_FREE", {"card": card.name})
     return fn
 
@@ -1024,8 +1048,11 @@ def eff_graveyard_subtype_to_hand(subtype, count: int):
                     game.log("GRAVEYARD_TO_HAND", {"card": c.name})
 
         if pidx == 0:
-            _request_choice(game, "target_graveyard", cands, take,
-                            f"Choose up to {take} {subtype.name}(s) to add to hand", _apply, prefer="best")
+            _request_choice(
+                game, "target_graveyard", cands, take,
+                f"Choose up to {take} {subtype.name}(s) to add to hand",
+                _apply, prefer="best", min_count=0
+            )
         else:
             _apply(random.sample(cands, take))
     return fn
@@ -1921,6 +1948,38 @@ def eff_deploy_from_graveyard(cost_max=100, subtype=None):
             _apply([random.choice(candidates)])
     return fn
 
+def eff_deploy_from_graveyard_up_to(max_count=1, cost_max=100, subtype=None):
+    """Deploy up to max_count units from graveyard."""
+    def fn(game, source, controller, **kwargs):
+        pidx = _pidx(game, controller)
+        candidates = [c for c in controller.graveyard if c.card_type == CardType.UNIT and c.cost <= cost_max]
+        if subtype:
+            candidates = [c for c in candidates if c.subtype == subtype]
+        if not candidates:
+            return
+
+        pick_count = min(max_count, len(candidates))
+
+        def _apply(chosen):
+            for card in chosen:
+                if card in controller.graveyard:
+                    controller.graveyard.remove(card)
+                    controller.field_units.append(card)
+                    game.log("DEPLOY_GRAVEYARD", {"player": controller.name, "card": card.name})
+
+        if pidx == 0:
+            cost_str = f" (cost <= {cost_max})" if cost_max < 100 else ""
+            _request_choice(
+                game, "target_graveyard", candidates, pick_count,
+                f"Choose up to {pick_count} unit(s) from your graveyard to deploy{cost_str}",
+                _apply, prefer="best", min_count=0
+            )
+        else:
+            k = random.randint(0, pick_count)
+            if k > 0:
+                _apply(random.sample(candidates, k))
+    return fn
+
 def eff_deploy_from_hand(cost_max=100):
     def fn(game, source, controller, **kwargs):
         pidx = _pidx(game, controller)
@@ -2083,55 +2142,86 @@ def eff_pay_life_draw(life_cost: int, draw_count: int):
             game.log("PAY_LIFE_DRAW", {"player": controller.name, "cost": life_cost, "draw": draw_count})
     return fn
 
+
 def eff_exhaust_target(target_type: str = "another"):
     def fn(game, source, controller, **kwargs):
         targets = []
         if target_type == "another":
             targets = [u for u in controller.field_units if u != source and not u.activated_this_turn]
-        
-        if targets:
-            t = random.choice(targets)
+        if not targets:
+            return False
+        pidx = _pidx(game, controller)
+
+        def _apply(chosen):
+            t = chosen[0]
             t.activated_this_turn = True
             game.log("EXHAUST", {"card": t.name})
-            return True # Success
-        return False
+
+        if pidx == 0:
+            _request_choice(game, "target_own_field", targets, 1, "Choose an ally to exhaust", _apply, prefer="worst")
+        else:
+            _apply([random.choice(targets)])
+        return True
     return fn
+
 
 def eff_exhaust_gain_resource(target_type: str, resource: str, amount: int):
     def fn(game, source, controller, **kwargs):
         targets = [u for u in controller.field_units if u != source and not u.activated_this_turn]
-        if targets:
-            t = random.choice(targets)
+        if not targets:
+            return
+
+        def _apply(chosen):
+            t = chosen[0]
             t.activated_this_turn = True
             if resource == "coins":
                 controller.coins += amount
             elif resource == "cards":
-                 for _ in range(amount): controller.draw()
+                for _ in range(amount):
+                    controller.draw()
             game.log("EXHAUST_GAIN", {"card": t.name, "resource": resource, "amount": amount})
+
+        pidx = _pidx(game, controller)
+        if pidx == 0:
+            _request_choice(game, "target_own_field", targets, 1, "Choose an ally to exhaust", _apply, prefer="worst")
+        else:
+            _apply([random.choice(targets)])
     return fn
+
 
 def eff_sacrifice_gain_resource(amount: int, resource: str):
     def fn(game, source, controller, **kwargs):
         candidates = [u for u in controller.field_units if u != source]
-        if candidates:
-            u = random.choice(candidates)
-            game.sacrifice_unit(u, controller)
+        if not candidates:
+            return
 
+        def _apply(chosen):
+            u = chosen[0]
+            game.sacrifice_unit(u, controller)
             if resource == "coins":
                 controller.coins += amount
             elif resource == "cards":
-                 for _ in range(amount): controller.draw()
+                for _ in range(amount):
+                    controller.draw()
             game.log("SACRIFICE_GAIN", {"card": u.name, "resource": resource, "amount": amount})
+
+        pidx = _pidx(game, controller)
+        if pidx == 0:
+            _request_choice(game, "target_own_field", candidates, 1, "Choose an ally to sacrifice", _apply, prefer="worst")
+        else:
+            _apply([random.choice(candidates)])
     return fn
+
 
 def eff_static_debuff_enemies(atk_penalty, def_penalty):
     def fn(game, source, controller, **kwargs):
         opponent = game.players[1 - _pidx(game, controller)]
         for u in opponent.field_units:
-             u.current_attack = max(0, u.current_attack - atk_penalty)
-             u.current_defense = max(0, u.current_defense - def_penalty)
+            u.current_attack = max(0, u.current_attack - atk_penalty)
+            u.current_defense = max(0, u.current_defense - def_penalty)
         game.log("DEBUFF_ENEMIES", {"atk": atk_penalty, "def": def_penalty})
     return fn
+
 
 def eff_while_control_buff_self(subtype_str, atk, def_val):
     def fn(game, source, controller, **kwargs):
@@ -2141,6 +2231,7 @@ def eff_while_control_buff_self(subtype_str, atk, def_val):
             source.current_defense += def_val
             game.log("CONDITIONAL_BUFF", {"card": source.name})
     return fn
+
 
 def eff_give_subtype_passive(subtype, passive_enum):
     def fn(game, source, controller, **kwargs):
@@ -2226,9 +2317,11 @@ def eff_rush_sacrifice(sac_name, draw_count=1):
 
         if candidates:
             if _pidx(game, controller) == 0:
-                _request_choice(game, "sacrifice_rush", candidates, 1, 
-                                f"Rush: Sacrifice {sac_name} to draw {draw_count}?", 
-                                _do_sac, prefer="worst")
+                _request_choice(
+                    game, "target_own_field", candidates, 1,
+                    f"Rush: Sacrifice {sac_name} to draw {draw_count}?",
+                    _do_sac, prefer="worst"
+                )
             else:
                 _do_sac([candidates[0]])
     return fn
@@ -2251,19 +2344,30 @@ def eff_harvest_sacrifice_gain(draw=0, coins=0, damage_opp_discard=False):
                 opp = game.players[1 - _pidx(game, controller)]
                 if opp.hand:
                     if _pidx(game, opp) == 0:
-                         _request_choice(game, "discard", opp.hand, 1, "Choose a card to discard", 
-                                         lambda c: [opp.hand.remove(x) for x in c])
+                        def _discard_choice(chosen_cards):
+                            for x in chosen_cards:
+                                if x in opp.hand:
+                                    opp.hand.remove(x)
+                                    opp.graveyard.append(x)
+                                    game.log("DISCARD", {"player": opp.name, "card": x.name})
+                        _request_choice(
+                            game, "target_hand", list(opp.hand), 1,
+                            "Choose a card to discard", _discard_choice, prefer="worst"
+                        )
                     else:
-                        opp.hand.pop(random.randint(0, len(opp.hand)-1))
+                        picked = opp.hand.pop(random.randint(0, len(opp.hand) - 1))
+                        opp.graveyard.append(picked)
+                        game.log("DISCARD", {"player": opp.name, "card": picked.name})
                 opp.life_points -= 3
                 game.log("HARVEST_ATTACK", {"player": controller.name})
             else:
                 game.log("HARVEST_GAIN", {"player": controller.name, "draw": draw, "coins": coins})
 
         if _pidx(game, controller) == 0:
-            _request_choice(game, "sacrifice_harvest", candidates, 1, 
-                            "Harvest: Sacrifice a unit", 
-                            _do_effect, prefer="worst")
+            _request_choice(
+                game, "target_own_field", candidates, 1,
+                "Harvest: Sacrifice a unit", _do_effect, prefer="worst"
+            )
         else:
              _do_effect([random.choice(candidates)])
     return fn
@@ -2290,18 +2394,11 @@ def eff_discard_for_coins(max_cards: int):
             game.log("DISCARD_FOR_COINS", {"player": controller.name, "count": count})
 
         if pidx == 0:
-            # Allow selecting 0 to max_cards. 
-            # _request_choice typically forces exactly 'count' if strict, but let's check input_handler. 
-            # For now assume we need to handle "up to".
-            # If _request_choice requires exact count, this is tricky.
-            # We can ask user "How many to discard?" first or use a specialized tool.
-            # For simplicity, we'll ask to choose up to max_cards.
-            # Assuming _request_choice can handle "up to" via some mechanism or we just set count=max_cards and user can cancel?
-            # Actually, let's just use max_cards and if user picks fewer it might fail or we assume existing UI handles it.
-            # Better: Loop or just discard specific amount? "Discard up to 3".
-            # I will implement as "Choose exactly 1, 2, or 3" logic or just "Choose cards".
-            _request_choice(game, "discard_multi", controller.hand, max_cards, 
-                            f"Discard up to {max_cards} cards to gain coins", _apply, prefer="worst")
+            _request_choice(
+                game, "target_hand", list(controller.hand), max_cards,
+                f"Discard up to {max_cards} cards to gain coins",
+                _apply, prefer="worst", min_count=0
+            )
         else:
             n = random.randint(0, min(len(controller.hand), max_cards))
             if n > 0:
@@ -2321,9 +2418,214 @@ def eff_graveyard_support_to_hand():
                 game.log("RETURN_SUPPORT", {"card": c.name})
         
         if _pidx(game, controller) == 0:
-            _request_choice(game, "graveyard_support", candidates, 1, "Choose support to return", _apply)
+            _request_choice(game, "target_graveyard", candidates, 1, "Choose support to return", _apply)
         else:
             _apply([random.choice(candidates)])
+    return fn
+
+
+def eff_discard_n_gain_coins(discard_count: int, coins: int):
+    """Discard discard_count cards from hand, then gain coins. Callback chains gain."""
+    def fn(game, source, controller, **kwargs):
+        if len(controller.hand) < discard_count:
+            return
+        pidx = _pidx(game, controller)
+        def _apply(chosen):
+            for c in chosen:
+                if c in controller.hand:
+                    controller.hand.remove(c)
+                    controller.graveyard.append(c)
+                    game.log("DISCARD", {"player": controller.name, "card": c.name})
+            controller.coins += coins
+            game.log("GAIN_COINS", {"player": controller.name, "amount": coins})
+        if pidx == 0:
+            _request_choice(game, "target_hand", list(controller.hand), discard_count,
+                            f"Choose {discard_count} card(s) to discard, gain {coins} coins", _apply, prefer="worst")
+        else:
+            _apply(random.sample(list(controller.hand), min(len(controller.hand), discard_count)))
+    return fn
+
+
+def eff_damage_then_draw(damage: int, draw_n: int):
+    """Deal damage to a chosen target then draw draw_n cards. Callback chains draw."""
+    def fn(game, source, controller, **kwargs):
+        pidx = _pidx(game, controller)
+        opponent = game.players[1 - pidx]
+        candidates = list(opponent.field_units) + [opponent]
+        def _apply(chosen):
+            target = chosen[0]
+            if isinstance(target, CardInstance):
+                target.damage_taken += damage
+                game.log("DAMAGE_UNIT", {"target": target.name, "amount": damage})
+                game._cleanup_dead_units()
+            else:
+                target.life_points -= damage
+                target.life_lost_this_turn += damage
+                game.log("DAMAGE", {"player": target.name, "amount": damage, "source": source.name})
+            for _ in range(draw_n):
+                controller.draw()
+                game.log("DRAW", {"player": controller.name, "amount": 1})
+        if pidx == 0:
+            _request_choice(game, "target_damage", candidates, 1,
+                            f"Deal {damage} damage — choose a target", _apply, prefer="best")
+        else:
+            _apply([random.choice(candidates)])
+    return fn
+
+
+def eff_buff_ally_then_draw(counter_amt: int, draw_n: int):
+    """Put counter_amt power counters on a chosen ally, then draw draw_n cards. Callback chains draw."""
+    def fn(game, source, controller, **kwargs):
+        pidx = _pidx(game, controller)
+        candidates = list(controller.field_units)
+        def _after_draw():
+            for _ in range(draw_n):
+                controller.draw()
+                game.log("DRAW", {"player": controller.name, "amount": 1})
+        if not candidates:
+            _after_draw()
+            return
+        def _apply(chosen):
+            t = chosen[0]
+            t.counters["power"] = t.counters.get("power", 0) + counter_amt
+            t.current_attack += counter_amt
+            t.current_defense += counter_amt
+            game.log("ADD_COUNTER", {"card": t.name, "type": "power", "amount": counter_amt})
+            _after_draw()
+        if pidx == 0:
+            _request_choice(game, "target_own_field", candidates, 1,
+                            f"Choose an ally to put {counter_amt} power counter(s) on, then draw {draw_n}",
+                            _apply, prefer="best")
+        else:
+            _apply([random.choice(candidates)])
+    return fn
+
+
+def eff_destroy_then_draw(draw_n: int):
+    """Destroy a chosen enemy unit, then draw draw_n cards. Callback chains draw."""
+    def fn(game, source, controller, **kwargs):
+        pidx = _pidx(game, controller)
+        opponent = game.players[1 - pidx]
+        candidates = list(opponent.field_units)
+        def _after_draw():
+            for _ in range(draw_n):
+                controller.draw()
+                game.log("DRAW", {"player": controller.name, "amount": 1})
+        if not candidates:
+            _after_draw()
+            return
+        def _apply(chosen):
+            t = chosen[0]
+            if t in opponent.field_units:
+                game.destroy_unit(opponent, t)
+            game.log("DESTROY", {"card": t.name})
+            _after_draw()
+        if pidx == 0:
+            _request_choice(game, "target_opp_field", candidates, 1,
+                            "Choose an enemy to destroy", _apply, prefer="best")
+        else:
+            _apply([random.choice(candidates)])
+    return fn
+
+
+def eff_damage_multi_target(amount: int, max_targets: int):
+    """Deal amount damage to up to max_targets chosen targets (enemy units or opponent)."""
+    def fn(game, source, controller, **kwargs):
+        pidx = _pidx(game, controller)
+        opponent = game.players[1 - pidx]
+        candidates = list(opponent.field_units) + [opponent]
+        count = min(max_targets, len(candidates))
+        if count == 0:
+            return
+
+        def _apply(chosen):
+            for target in chosen:
+                if isinstance(target, CardInstance):
+                    target.damage_taken += amount
+                    game.log("DAMAGE_UNIT", {"target": target.name, "amount": amount})
+                else:
+                    target.life_points -= amount
+                    target.life_lost_this_turn += amount
+                    game.log("DAMAGE", {"player": target.name, "amount": amount, "source": source.name})
+            game._cleanup_dead_units()
+
+        if pidx == 0:
+            _request_choice(
+                game, "target_damage", candidates, count,
+                f"Deal {amount} damage - choose up to {count} target(s)",
+                _apply, prefer="best", min_count=1
+            )
+        else:
+            _apply(random.sample(candidates, count))
+    return fn
+
+
+def eff_grant_passive_all_allies(passive: PassiveEffect):
+    """Grant a passive keyword to all allied field units."""
+    def fn(game, source, controller, **kwargs):
+        for u in controller.field_units:
+            if passive not in u.passives:
+                u.passives.append(passive)
+        game.log("BUFF", {"player": controller.name, "effect": passive.name.lower()})
+    return fn
+
+
+def eff_discard_hand():
+    """Discard all cards in controller's hand (no choice — whole hand goes to GY)."""
+    def fn(game, source, controller, **kwargs):
+        if not controller.hand:
+            return
+        for card in list(controller.hand):
+            controller.graveyard.append(card)
+            game.log("DISCARD", {"player": controller.name, "card": card.name})
+        controller.hand.clear()
+    return fn
+
+
+def eff_destroy_multi_enemy(max_count: int):
+    """Destroy up to max_count enemy units (player chooses which ones)."""
+    def fn(game, source, controller, **kwargs):
+        pidx = _pidx(game, controller)
+        opponent = game.players[1 - pidx]
+        candidates = list(opponent.field_units)
+        if not candidates:
+            return
+        actual = min(len(candidates), max_count)
+
+        def _apply(chosen):
+            for u in chosen:
+                if u in opponent.field_units:
+                    game.destroy_unit(opponent, u)
+                    game.log("DESTROY", {"target": u.name})
+
+        if pidx == 0:
+            _request_choice(
+                game, "target_opp_field", candidates, actual,
+                f"Choose up to {max_count} enemies to destroy",
+                _apply, prefer="best", min_count=0
+            )
+        else:
+            targets = random.sample(candidates, actual)
+            _apply(targets)
+    return fn
+
+
+def eff_damage_all_enemies_draw_per_kill(damage: int, draw_n: int):
+    """Deal damage to all enemies; draw draw_n cards for each enemy destroyed."""
+    def fn(game, source, controller, **kwargs):
+        pidx = _pidx(game, controller)
+        opponent = game.players[1 - pidx]
+        before = set(id(u) for u in opponent.field_units)
+        for u in list(opponent.field_units):
+            u.damage_taken += damage
+            game.log("DAMAGE_UNIT", {"target": u.name, "amount": damage})
+        game._cleanup_dead_units()
+        after = set(id(u) for u in opponent.field_units)
+        killed = len(before) - len(after)
+        if killed > 0:
+            for _ in range(killed * draw_n):
+                controller.draw()
+            game.log("DRAW", {"player": controller.name, "count": killed * draw_n})
     return fn
 
 
@@ -2340,19 +2642,20 @@ def _effects_from_csv(effect_text: str) -> List[Effect]:
     # Enter - Opponent chooses and discards 1 card from hand.
     if "Opponent chooses and discards 1 card from hand" in e and "Enter" in e and "Attack" not in e and "Death" not in e:
         add(TriggerType.ENTER, eff_opponent_chooses_discard(1), e)
-        # Death - Make two 0/1 plant tokens, then gain 7 life.
-    if "Death" in e and "Make two 0/1 plant tokens" in e:
+
+    # Death - Make two 0/2 plant tokens, then gain 7 life.
+    if "Death" in e and "Make two 0/2 plant tokens" in e:
         beh = eff_composite([
-            eff_make_tokens(2, "Plant Token", CardSubtype.PLANT, 0, 1),
+            eff_make_tokens(2, "Plant Token", CardSubtype.PLANT, 0, 2),
             eff_heal_self(7)
         ])
         add(TriggerType.DEATH, beh, e)
         return effects_out
     
-    # Defend - Make a 0/1 plant token, then gain 3 life.
-    if "Defend" in e and "Make a 0/1 plant token" in e:
+    # Defend - Make a 0/2 plant token, then gain 3 life.
+    if "Defend" in e and "Make a 0/2 plant token" in e:
         beh = eff_composite([
-            eff_make_tokens(1, "Plant Token", CardSubtype.PLANT, 0, 1),
+            eff_make_tokens(1, "Plant Token", CardSubtype.PLANT, 0, 2),
             eff_heal_self(3)
         ])
         add(TriggerType.DEFEND, beh, e)
@@ -2373,9 +2676,9 @@ def _effects_from_csv(effect_text: str) -> List[Effect]:
         add(TriggerType.ENTER, eff_rush_sacrifice("Dark Caterpillar", 1), e)
         return effects_out
 
-    # Attack/Defend - Make a 4/4 bug token.
-    if "Attack/Defend" in e and "Make a 4/4 bug token" in e:
-        beh = eff_make_tokens(1, "Bug Token", CardSubtype.BUG, 4, 4)
+    # Attack/Defend - Make a 2/2 bug token.
+    if "Attack/Defend" in e and "Make a 2/2 bug token" in e:
+        beh = eff_make_tokens(1, "Bug Token", CardSubtype.BUG, 2, 2)
         add(TriggerType.ATTACK, beh, e)
         add(TriggerType.DEFEND, beh, e)
         return effects_out
@@ -2386,9 +2689,16 @@ def _effects_from_csv(effect_text: str) -> List[Effect]:
         add(TriggerType.ENTER, beh, e)
         return effects_out
 
-    # Harvest - Make a 1/1 bug token.
-    if "Harvest" in e and "Make a 1/1 bug token" in e:
-        add(TriggerType.HARVEST, eff_make_tokens(1, "Bug Token", CardSubtype.BUG, 1, 1), e)
+    # Harvest - Make two 2/2 bug tokens and you lose 2 life.
+    if "Harvest" in e and "Make two 2/2 bug tokens" in e:
+        add(
+            TriggerType.HARVEST,
+            eff_composite([
+                eff_make_tokens(2, "Bug Token", CardSubtype.BUG, 2, 2),
+                eff_damage_self(2),
+            ]),
+            e,
+        )
         return effects_out
 
     # Enter - Choose support from your graveyard and add it to your hand.
@@ -2584,7 +2894,7 @@ def _effects_from_csv(effect_text: str) -> List[Effect]:
         return effects_out
     # Enter - Deal 4 damage to an enemy.
     if "Enter" in e and "Deal 4 damage to an enemy" in e:
-        add(TriggerType.ENTER, eff_damage_target(4), e)
+        add(TriggerType.ENTER, eff_damage_target_unit(4), e)
         return effects_out
     # Attack - Deal 3 damage to each enemy.
     if "Attack" in e and "Deal 3 damage to each enemy" in e:
@@ -2643,8 +2953,8 @@ def _effects_from_csv(effect_text: str) -> List[Effect]:
     if "Attack" in e and "Opponent chooses and discards 2" in e:
         add(TriggerType.ATTACK, eff_opponent_chooses_discard(2), e)
         return effects_out
-    # Attack - Sacrifice an ally.
-    if "Attack" in e and "Sacrifice an ally" in e:
+    # Attack - Sacrifice another ally.
+    if "Attack" in e and ("Sacrifice an ally" in e or "Sacrifice another ally" in e):
         add(TriggerType.ATTACK, eff_sacrifice_unit(1, "self_choice"), e)
         return effects_out
     # Enter/Ability - Deal 7 damage.
@@ -2707,9 +3017,14 @@ def load_cards_from_csv() -> List[CardTemplate]:
             effect_text = (row.get("effect") or "").strip()
             keywords_str = (row.get("keywords") or "").strip()
 
-            card_type = CardType.UNIT if card_type_str == "unit" else CardType.UNIT
+            _ct_map = {"unit": CardType.UNIT, "support": CardType.SUPPORT, "relic": CardType.RELIC}
+            card_type = _ct_map.get(card_type_str, CardType.UNIT)
+            if card_type == CardType.RELIC:
+                # Relics are removed from active gameplay.
+                continue
             subtype = subtype_map.get(subtype_str, CardSubtype.NULL)
-            rarity = Rarity.COMMON if rarity_str == "common" else Rarity.COMMON
+            _rar_map = {"common": Rarity.COMMON, "rare": Rarity.RARE, "epic": Rarity.EPIC, "unique": Rarity.UNIQUE}
+            rarity = _rar_map.get(rarity_str, Rarity.COMMON)
             is_unique = unique_str == "true"
 
             passives = []
@@ -2741,5 +3056,302 @@ def load_cards_from_csv() -> List[CardTemplate]:
 # --- Card Definitions ---
 
 ALL_CARDS = load_cards_from_csv()
+
+# ─── Support cards (spells) — appended directly so effect functions can be used ──
+_SUPPORT_CARDS: List[CardTemplate] = [
+
+    # ── Cost 0 ──────────────────────────────────────────────────────────────────
+
+    CardTemplate(
+        name="Arrow", card_type=CardType.SUPPORT, subtype=CardSubtype.NULL,
+        cost=0, rarity=Rarity.COMMON, base_attack=0, base_defense=0,
+        effects=[Effect(TriggerType.ENTER, eff_damage_target(2),
+                        "Enter - Deal 2 damage.")],
+        flavor_text="Swift and certain.",
+    ),
+    CardTemplate(
+        name="Scatter", card_type=CardType.SUPPORT, subtype=CardSubtype.NULL,
+        cost=0, rarity=Rarity.COMMON, base_attack=0, base_defense=0,
+        effects=[Effect(TriggerType.ENTER, eff_damage_all_enemies(1),
+                        "Enter - Deal 1 damage to each enemy.")],
+        flavor_text="Splinters find every crack.",
+    ),
+    CardTemplate(
+        name="Grow", card_type=CardType.SUPPORT, subtype=CardSubtype.NULL,
+        cost=0, rarity=Rarity.COMMON, base_attack=0, base_defense=0,
+        effects=[Effect(TriggerType.ENTER, eff_add_counter("power", 3, target="another"),
+                        "Enter - Put 3 power counters on an ally.")],
+        flavor_text="A little sun goes a long way.",
+    ),
+    CardTemplate(
+        name="Obsession", card_type=CardType.SUPPORT, subtype=CardSubtype.NULL,
+        cost=0, rarity=Rarity.COMMON, base_attack=0, base_defense=0,
+        effects=[Effect(TriggerType.ENTER,
+                        eff_composite([eff_draw(1), eff_damage_self(4)]),
+                        "Enter - Draw 1 card and you lose 4 life.")],
+        flavor_text="Knowledge at any price.",
+    ),
+    CardTemplate(
+        name="Luck", card_type=CardType.SUPPORT, subtype=CardSubtype.NULL,
+        cost=0, rarity=Rarity.COMMON, base_attack=0, base_defense=0,
+        effects=[Effect(TriggerType.ENTER, eff_gain_coins(1),
+                        "Enter - Gain 1 coin.")],
+        flavor_text="Fortune smiles briefly.",
+    ),
+    CardTemplate(
+        name="Work", card_type=CardType.SUPPORT, subtype=CardSubtype.NULL,
+        cost=0, rarity=Rarity.COMMON, base_attack=0, base_defense=0,
+        effects=[Effect(TriggerType.ENTER, eff_discard_n_gain_coins(2, 2),
+                        "Enter - Discard 2 cards to gain 2 coins.")],
+        flavor_text="Everything has its price.",
+    ),
+    CardTemplate(
+        name="Flesh Offering", card_type=CardType.SUPPORT, subtype=CardSubtype.NULL,
+        cost=0, rarity=Rarity.COMMON, base_attack=0, base_defense=0,
+        effects=[Effect(TriggerType.ENTER, eff_sacrifice_gain_resource(2, "coins"),
+                        "Enter - Sacrifice a unit to gain 2 coins.")],
+        flavor_text="The altar is always hungry.",
+    ),
+    CardTemplate(
+        name="Cycle", card_type=CardType.SUPPORT, subtype=CardSubtype.NULL,
+        cost=0, rarity=Rarity.COMMON, base_attack=0, base_defense=0,
+        effects=[Effect(TriggerType.ENTER,
+                        eff_composite([eff_draw(1), eff_discard_target(1, "self")]),
+                        "Enter - Draw 1 card, then discard 1 card.")],
+        flavor_text="Out with the old.",
+    ),
+
+    # ── Cost 1 ──────────────────────────────────────────────────────────────────
+
+    CardTemplate(
+        name="Deep Dig", card_type=CardType.SUPPORT, subtype=CardSubtype.NULL,
+        cost=1, rarity=Rarity.COMMON, base_attack=0, base_defense=0,
+        effects=[Effect(TriggerType.ENTER,
+                        eff_composite([eff_draw(2), eff_discard_target(1, "self")]),
+                        "Enter - Draw 2 cards, then discard 1 card.")],
+        flavor_text="Sift through until you find gold.",
+    ),
+    CardTemplate(
+        name="Reclaim", card_type=CardType.SUPPORT, subtype=CardSubtype.NULL,
+        cost=1, rarity=Rarity.COMMON, base_attack=0, base_defense=0,
+        effects=[Effect(TriggerType.ENTER, eff_graveyard_to_hand("unit"),
+                        "Enter - Add a unit from your graveyard to hand.")],
+        flavor_text="The fallen rise again.",
+    ),
+    CardTemplate(
+        name="Bolt", card_type=CardType.SUPPORT, subtype=CardSubtype.NULL,
+        cost=1, rarity=Rarity.COMMON, base_attack=0, base_defense=0,
+        effects=[Effect(TriggerType.ENTER, eff_damage_target(4),
+                        "Enter - Deal 4 damage.")],
+        flavor_text="Storm-forged and merciless.",
+    ),
+    CardTemplate(
+        name="Probe", card_type=CardType.SUPPORT, subtype=CardSubtype.NULL,
+        cost=1, rarity=Rarity.COMMON, base_attack=0, base_defense=0,
+        effects=[Effect(TriggerType.ENTER, eff_damage_then_draw(1, 1),
+                        "Enter - Deal 1 damage, then draw 1 card.")],
+        flavor_text="Strike first, learn second.",
+    ),
+    CardTemplate(
+        name="Empower", card_type=CardType.SUPPORT, subtype=CardSubtype.NULL,
+        cost=1, rarity=Rarity.COMMON, base_attack=0, base_defense=0,
+        effects=[Effect(TriggerType.ENTER, eff_buff_ally_then_draw(1, 1),
+                        "Enter - Put a power counter on an ally, then draw 1 card.")],
+        flavor_text="Strength shared is strength doubled.",
+    ),
+    CardTemplate(
+        name="Wrath", card_type=CardType.SUPPORT, subtype=CardSubtype.NULL,
+        cost=1, rarity=Rarity.COMMON, base_attack=0, base_defense=0,
+        effects=[Effect(TriggerType.ENTER, eff_damage_all_other_units(3),
+                        "Enter - Deal 3 damage to each unit.")],
+        flavor_text="Indiscriminate fury.",
+    ),
+
+    # ── Cost 2 ──────────────────────────────────────────────────────────────────
+
+    CardTemplate(
+        name="Study", card_type=CardType.SUPPORT, subtype=CardSubtype.NULL,
+        cost=2, rarity=Rarity.COMMON, base_attack=0, base_defense=0,
+        effects=[Effect(TriggerType.ENTER, eff_draw(2),
+                        "Enter - Draw 2 cards.")],
+        flavor_text="In knowledge, power.",
+    ),
+    CardTemplate(
+        name="Windfall", card_type=CardType.SUPPORT, subtype=CardSubtype.NULL,
+        cost=2, rarity=Rarity.COMMON, base_attack=0, base_defense=0,
+        effects=[Effect(TriggerType.ENTER, eff_gain_coins(4),
+                        "Enter - Gain 4 coins.")],
+        flavor_text="The desert trade winds blow rich.",
+    ),
+    CardTemplate(
+        name="Rally", card_type=CardType.SUPPORT, subtype=CardSubtype.NULL,
+        cost=2, rarity=Rarity.COMMON, base_attack=0, base_defense=0,
+        effects=[Effect(TriggerType.ENTER, eff_add_counter("power", 4, target="all_allies"),
+                        "Enter - Put 4 power counters on each ally.")],
+        flavor_text="One voice, a thousand fists.",
+    ),
+    CardTemplate(
+        name="Execute", card_type=CardType.SUPPORT, subtype=CardSubtype.NULL,
+        cost=2, rarity=Rarity.COMMON, base_attack=0, base_defense=0,
+        effects=[Effect(TriggerType.ENTER, eff_destroy_target("enemy_unit"),
+                        "Enter - Destroy an enemy.")],
+        flavor_text="No trial. No mercy.",
+    ),
+    CardTemplate(
+        name="Piercing Shot", card_type=CardType.SUPPORT, subtype=CardSubtype.NULL,
+        cost=2, rarity=Rarity.COMMON, base_attack=0, base_defense=0,
+        effects=[Effect(TriggerType.ENTER, eff_damage_then_draw(4, 1),
+                        "Enter - Deal 4 damage, then draw 1 card.")],
+        flavor_text="The arrow and the insight travel together.",
+    ),
+    CardTemplate(
+        name="Arise", card_type=CardType.SUPPORT, subtype=CardSubtype.NULL,
+        cost=2, rarity=Rarity.COMMON, base_attack=0, base_defense=0,
+        effects=[Effect(TriggerType.ENTER, eff_deploy_from_graveyard(),
+                        "Enter - Deploy a unit from your graveyard.")],
+        flavor_text="Death is merely a pause.",
+    ),
+
+    # ── Cost 3 ──────────────────────────────────────────────────────────────────
+
+    CardTemplate(
+        name="Conscript", card_type=CardType.SUPPORT, subtype=CardSubtype.NULL,
+        cost=3, rarity=Rarity.COMMON, base_attack=0, base_defense=0,
+        effects=[Effect(TriggerType.ENTER, eff_force_sacrifice(2),
+                        "Enter - Your opponent sacrifices 2 units.")],
+        flavor_text="The levy takes what it needs.",
+    ),
+    CardTemplate(
+        name="Ruin", card_type=CardType.SUPPORT, subtype=CardSubtype.NULL,
+        cost=3, rarity=Rarity.COMMON, base_attack=0, base_defense=0,
+        effects=[Effect(TriggerType.ENTER, eff_discard_target(2, "opponent"),
+                        "Enter - Your opponent discards 2 cards.")],
+        flavor_text="Leave nothing behind.",
+    ),
+    CardTemplate(
+        name="Ascent", card_type=CardType.SUPPORT, subtype=CardSubtype.NULL,
+        cost=3, rarity=Rarity.COMMON, base_attack=0, base_defense=0,
+        effects=[Effect(TriggerType.ENTER,
+                        eff_composite([
+                            eff_add_counter("power", 3, target="all_allies"),
+                            eff_grant_passive_all_allies(PassiveEffect.FLY),
+                        ]),
+                        "Enter - Put 3 power counters on each ally and they gain fly until end of turn.")],
+        flavor_text="The battlefield belongs to those above.",
+    ),
+    CardTemplate(
+        name="Plague", card_type=CardType.SUPPORT, subtype=CardSubtype.NULL,
+        cost=3, rarity=Rarity.COMMON, base_attack=0, base_defense=0,
+        effects=[Effect(TriggerType.ENTER, eff_add_counter("weak", 5, target="all_enemies"),
+                        "Enter - Put 5 weak counters on each enemy.")],
+        flavor_text="The sickness spreads without mercy.",
+    ),
+    CardTemplate(
+        name="Torrent", card_type=CardType.SUPPORT, subtype=CardSubtype.NULL,
+        cost=3, rarity=Rarity.COMMON, base_attack=0, base_defense=0,
+        effects=[Effect(TriggerType.ENTER,
+                        eff_composite([eff_draw(4), eff_discard_target(2, "self")]),
+                        "Enter - Draw 4 cards, then discard 2 cards.")],
+        flavor_text="Flood the mind, pour out the chaff.",
+    ),
+
+    # ── Cost 4 ──────────────────────────────────────────────────────────────────
+
+    CardTemplate(
+        name="Verdict", card_type=CardType.SUPPORT, subtype=CardSubtype.NULL,
+        cost=4, rarity=Rarity.COMMON, base_attack=0, base_defense=0,
+        effects=[Effect(TriggerType.ENTER, eff_destroy_then_draw(1),
+                        "Enter - Destroy an enemy, then draw 1 card.")],
+        flavor_text="Judgment is swift and rewarding.",
+    ),
+    CardTemplate(
+        name="Twin Strike", card_type=CardType.SUPPORT, subtype=CardSubtype.NULL,
+        cost=4, rarity=Rarity.COMMON, base_attack=0, base_defense=0,
+        effects=[Effect(TriggerType.ENTER, eff_damage_multi_target(8, 2),
+                        "Enter - Deal 8 damage to up to 2 enemies.")],
+        flavor_text="Two bolts, one breath.",
+    ),
+    CardTemplate(
+        name="Stampede", card_type=CardType.SUPPORT, subtype=CardSubtype.NULL,
+        cost=4, rarity=Rarity.COMMON, base_attack=0, base_defense=0,
+        effects=[Effect(TriggerType.ENTER,
+                        eff_composite([
+                            eff_add_counter("power", 7, target="all_allies"),
+                            eff_grant_passive_all_allies(PassiveEffect.OVERRUN),
+                        ]),
+                        "Enter - Put 7 power counters on each ally and they gain overrun until end of turn.")],
+        flavor_text="Nothing stands before the horde.",
+    ),
+    CardTemplate(
+        name="Desert Wind", card_type=CardType.SUPPORT, subtype=CardSubtype.NULL,
+        cost=4, rarity=Rarity.COMMON, base_attack=0, base_defense=0,
+        effects=[Effect(TriggerType.ENTER,
+                        eff_composite([eff_discard_hand(), eff_draw(7)]),
+                        "Enter - Discard your hand, then draw 7 cards.")],
+        flavor_text="The sands sweep everything clean.",
+    ),
+    CardTemplate(
+        name="Risen Sands", card_type=CardType.SUPPORT, subtype=CardSubtype.NULL,
+        cost=5, rarity=Rarity.COMMON, base_attack=0, base_defense=0,
+        effects=[Effect(TriggerType.ENTER,
+                        eff_deploy_from_graveyard_up_to(max_count=2, cost_max=4),
+                        "Enter - Deploy up to 2 units with cost 4 or less from your graveyard.")],
+        flavor_text="The desert remembers its warriors.",
+    ),
+    CardTemplate(
+        name="Rich People's Luck", card_type=CardType.SUPPORT, subtype=CardSubtype.NULL,
+        cost=5, rarity=Rarity.COMMON, base_attack=0, base_defense=0,
+        effects=[Effect(TriggerType.ENTER,
+                        eff_gain_coins(7),
+                        "Enter - Gain 7 coins.")],
+        flavor_text="Fortune favours those who already have plenty.",
+    ),
+    CardTemplate(
+        name="Triple Judgment", card_type=CardType.SUPPORT, subtype=CardSubtype.NULL,
+        cost=5, rarity=Rarity.COMMON, base_attack=0, base_defense=0,
+        effects=[Effect(TriggerType.ENTER,
+                        eff_destroy_multi_enemy(3),
+                        "Enter - Destroy up to 3 enemies.")],
+        flavor_text="Three verdicts, no appeal.",
+    ),
+    CardTemplate(
+        name="Siphon Life", card_type=CardType.SUPPORT, subtype=CardSubtype.NULL,
+        cost=6, rarity=Rarity.COMMON, base_attack=0, base_defense=0,
+        effects=[Effect(TriggerType.ENTER,
+                        eff_composite([
+                            eff_draw(2),
+                            eff_heal_self(6),
+                            eff_opp_discard_lose(2, 6),
+                        ]),
+                        "Enter - Draw 2 cards and gain 6 life, then your opponent discards 2 cards and loses 6 life.")],
+        flavor_text="Your misfortune is my harvest.",
+    ),
+    CardTemplate(
+        name="Desert Scourge", card_type=CardType.SUPPORT, subtype=CardSubtype.NULL,
+        cost=6, rarity=Rarity.COMMON, base_attack=0, base_defense=0,
+        effects=[Effect(TriggerType.ENTER,
+                        eff_damage_all_enemies_draw_per_kill(6, 1),
+                        "Enter - Deal 6 damage to each enemy, then draw 1 card for each enemy destroyed this way.")],
+        flavor_text="The storm claims those too proud to bow.",
+    ),
+    CardTemplate(
+        name="Twin Deployment", card_type=CardType.SUPPORT, subtype=CardSubtype.NULL,
+        cost=6, rarity=Rarity.COMMON, base_attack=0, base_defense=0,
+        effects=[Effect(TriggerType.ENTER,
+                        eff_composite([
+                            eff_deploy_from_hand(cost_max=100),
+                            eff_deploy_from_graveyard(cost_max=100),
+                        ]),
+                        "Enter - Deploy a unit from your hand, then deploy a unit from your graveyard.")],
+        flavor_text="Two armies emerge where there was one.",
+    ),
+]
+
+# CSV-loaded support cards have no effect functions (parser doesn't handle them yet).
+# Replace those stubs with the code-defined versions that have real effects,
+# then add any that weren't in the CSV at all.
+_code_names = {c.name for c in _SUPPORT_CARDS}
+ALL_CARDS = [c for c in ALL_CARDS if c.name not in _code_names]
+ALL_CARDS.extend(_SUPPORT_CARDS)
 
 CARD_TEMPLATES = ALL_CARDS

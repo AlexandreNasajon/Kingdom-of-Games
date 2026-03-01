@@ -1,0 +1,5 @@
+Card: Grey Digger Rat
+Checking effect: TriggerType.ENTER == TriggerType.ENTER -> True
+Resolved ok.
+Checking effect: TriggerType.DEATH == TriggerType.ENTER -> False
+Log after: []

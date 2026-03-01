@@ -1,0 +1,37 @@
+    def _handle_deck_gallery(self, inp):
+        gal = self._deck_gallery
+        if gal is None:
+            return
+        cards = gal["cards"]
+        cols = 5
+        if not cards:
+            self._close_deck_gallery()
+            return
+        if inp["cancel"]:
+            self._close_deck_gallery()
+            return
+        if inp["dx"] != 0:
+            gal["cursor"] = (gal["cursor"] + inp["dx"]) % len(cards)
+            self._sound.play("navigate")
+        if inp["dy"] != 0:
+            gal["cursor"] = (gal["cursor"] + inp["dy"] * cols) % len(cards)
+            self._sound.play("navigate")
+        if inp["interact"]:
+            card = cards[gal["cursor"]]
+            sel = gal["selected"]
+            if card in sel:
+                sel.remove(card)
+            else:
+                sel.append(card)
+            if len(sel) >= gal["count"]:
+                chosen = list(sel)
+                callback = gal["callback"]
+                self._close_deck_gallery()
+                try:
+                    if callback:
+                        callback(chosen)
+                except Exception:
+                    pass
+                self._sound.play("ability")
+                prev_len = len(self.engine.combat_log)
+                self._capture_and_queue_events(prev_len)

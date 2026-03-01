@@ -36,7 +36,7 @@ class TitleState:
 
     def update(self, inp):
         g = self.game
-        self.anim_timer += 1
+        self.anim_timer += UI_SPEED_MULTIPLIER
 
         for p in self.particles[:]:
             p.update()
@@ -59,11 +59,23 @@ class TitleState:
             elif self.index == 1:
                 g.start_new_game()
             elif self.index == 2:
-                pass
+                g.dialogue_callback = None
+                g.dialogue_lines = [
+                    "Multiplayer is in active development.",
+                    "Planned features: private lobbies, ranked matchmaking, and replays.",
+                ]
+                g.state = STATE_DIALOGUE
             elif self.index == 3:
-                pass
+                g.settings_return_state = STATE_TITLE
+                g.state = STATE_SETTINGS
             elif self.index == 4:
-                pass
+                g.dialogue_callback = None
+                g.dialogue_lines = [
+                    "Kingdom of Games",
+                    "Design and engineering pass by your in-editor AI collaborator.",
+                    "Art direction: desert fantasy tactical card battler.",
+                ]
+                g.state = STATE_DIALOGUE
             pygame.time.wait(200)
 
     def draw(self):

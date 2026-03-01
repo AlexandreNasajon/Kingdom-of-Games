@@ -1,0 +1,137 @@
+    def _handle_mouse_click(self, pos, inp):
+        """Translate a left-click at *pos* into logical inp actions."""
+        e = self.engine
+        if not e:
+            return
+
+        # --- Event popup: click anywhere to dismiss (after min timer) ---
+        if self.event_popup is not None:
+            if self.popup_min_timer <= 0:
+                inp["interact"] = True
+            return
+
+        # --- Game over result screen ---
+        if e.game_over:
+            if self.result_timer > 30:
+                inp["interact"] = True
+            return
+
+        # --- End-phase button ---
+        if (self.end_phase_btn_rect.width > 0
+                and self.end_phase_btn_rect.collidepoint(pos)
+                and e.active_player_idx == 0):
+            inp["start"] = True
+            return
+
+        # --- Card preview overlay ---
+        if self.preview_card is not None:
+            cw, ch = CARD_WIDTH * 2, CARD_HEIGHT * 2
+            btn_y = (SCREEN_HEIGHT // 2 - ch // 2 - 20) + ch + 16
+            btn_w, btn_h, btn_gap = 140, 34, 20
+            play_rect  = pygame.Rect(SCREEN_WIDTH // 2 - btn_w - btn_gap // 2, btn_y, btn_w, btn_h)
+            close_rect = pygame.Rect(SCREEN_WIDTH // 2 + btn_gap // 2,         btn_y, btn_w, btn_h)
+            if play_rect.collidepoint(pos):
+                inp["interact"] = True
+            elif close_rect.collidepoint(pos):
+                inp["cancel"] = True
+            return
+
+        # --- Action popup ---
+        if self.action_popup_unit is not None:
+            opts   = self.action_popup_options
+            p      = e.players[0]
+            count  = len(p.field_units)
+            spacing = min(FIELD_CARD_W + 10, (SCREEN_WIDTH - 100) // max(count, 1))
+            total_w = count * spacing
+            ax     = (SCREEN_WIDTH - total_w) // 2 + self.action_popup_idx * spacing + FIELD_CARD_W // 2
+            popup_w = 110
+            popup_h = len(opts) * 32 + 16
+            popup_x = max(8, min(ax - popup_w // 2, SCREEN_WIDTH - popup_w - 8))
+            popup_y = (PLAYER_FIELD_Y - 10) - popup_h
+            for i, opt in enumerate(opts):
+                oy = popup_y + 16 + i * 32
+                btn_rect = pygame.Rect(popup_x + 6, oy, popup_w - 12, 28)
+                if btn_rect.collidepoint(pos):
+                    self.action_popup_cursor = i
+                    inp["interact"] = True
+                    return
+            # Click outside → cancel
+            if not pygame.Rect(popup_x, popup_y, popup_w, popup_h).collidepoint(pos):
+                inp["cancel"] = True
+            return
+
+        # --- Target-selection mode (attack targeting) ---
+        if self.mode == "target" and e.phase == Phase.ACTIVATE and e.active_player_idx == 0:
+            p   = e.players[0]
+            opp = e.players[1]
+            opp_units = opp.field_units
+            has_fly = (self.field_cursor < len(p.field_units) and
+                       p.field_units[self.field_cursor].has_passive(PassiveEffect.FLY))
+            if opp.has_defenders and not has_fly:
+                valid_units = [i for i, u in enumerate(opp_units) if u.is_defending]
+            else:
+                valid_units = list(range(len(opp_units)))
+            valid_indices = valid_units + [-1]
+
+            count_opp = len(opp_units)
+            if count_opp > 0:
+                spacing = min(FIELD_CARD_W + 10, (SCREEN_WIDTH - 100) // max(count_opp, 1))
+                total_w = count_opp * spacing
+                start_x = (SCREEN_WIDTH - total_w) // 2
+                for i in valid_units:
+                    rect = pygame.Rect(start_x + i * spacing, OPP_FIELD_Y, FIELD_CARD_W, FIELD_CARD_H)
+                    if rect.collidepoint(pos):
+                        self.target_cursor = valid_indices.index(i)
+                        inp["interact"] = True
+                        return
+            # Click on upper half of board with no unit → direct attack
+            if pos[1] < DIVIDER_Y and -1 in valid_indices:
+                self.target_cursor = valid_indices.index(-1)
+                inp["interact"] = True
+            return
+
+        # --- Generic target-selection (ability effects) ---
+        if self.selecting_targets and not e.players[1].field_units == []:
+            opp_units = e.players[1].field_units
+            count_opp = len(opp_units)
+            if count_opp > 0:
+                spacing = min(FIELD_CARD_W + 10, (SCREEN_WIDTH - 100) // max(count_opp, 1))
+                total_w = count_opp * spacing
+                start_x = (SCREEN_WIDTH - total_w) // 2
+                for vi, idx in enumerate(self.valid_target_indices):
+                    if 0 <= idx < count_opp:
+                        rect = pygame.Rect(start_x + idx * spacing, OPP_FIELD_Y, FIELD_CARD_W, FIELD_CARD_H)
+                        if rect.collidepoint(pos):
+                            self.target_cursor = vi
+                            inp["interact"] = True
+                            return
+            return
+
+        # --- DEVELOP phase: click a hand card to open preview ---
+        if e.phase == Phase.DEVELOP and e.active_player_idx == 0:
+            hand  = e.players[0].hand
+            count = len(hand)
+            if count:
+                spacing = min(MINI_W + 6, (SCREEN_WIDTH - 80) // max(count, 1))
+                start_x = (SCREEN_WIDTH - count * spacing) // 2
+                for i in range(count):
+                    rect = pygame.Rect(start_x + i * spacing, HAND_Y, MINI_W, MINI_H)
+                    if rect.collidepoint(pos):
+                        self.hand_cursor = i
+                        inp["interact"] = True
+                        return
+            return
+
+        # --- ACTIVATE phase: click a player field unit to open action popup ---
+        if e.phase == Phase.ACTIVATE and e.active_player_idx == 0 and self.mode == "field":
+            units = e.players[0].field_units
+            count = len(units)
+            if count:
+                spacing = min(FIELD_CARD_W + 10, (SCREEN_WIDTH - 100) // max(count, 1))
+                start_x = (SCREEN_WIDTH - count * spacing) // 2
+                for i in range(count):
+                    rect = pygame.Rect(start_x + i * spacing, PLAYER_FIELD_Y, FIELD_CARD_W, FIELD_CARD_H)
+                    if rect.collidepoint(pos):
+                        self.field_cursor = i
+                        inp["interact"] = True
+                        return

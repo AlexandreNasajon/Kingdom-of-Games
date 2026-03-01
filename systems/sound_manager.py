@@ -97,10 +97,13 @@ class SoundManager:
     Music is handled separately via play_music() / stop_music().
     """
 
+    GLOBAL_SFX_VOL = 0.55
+    GLOBAL_MUSIC_VOL = 0.55
+
     def __init__(self):
         self._sounds: dict[str, pygame.Sound] = {}
-        self._sfx_vol = 0.55
-        self._music_vol = 0.55
+        self._sfx_vol = SoundManager.GLOBAL_SFX_VOL
+        self._music_vol = SoundManager.GLOBAL_MUSIC_VOL
         self._music_path = os.path.join("music", "main_theme.mp3")
         self._music_loaded = False
         self._enabled = True
@@ -149,13 +152,26 @@ class SoundManager:
 
     def set_sfx_vol(self, v: float):
         self._sfx_vol = max(0.0, min(1.0, v))
+        SoundManager.GLOBAL_SFX_VOL = self._sfx_vol
 
     def set_music_vol(self, v: float):
         self._music_vol = max(0.0, min(1.0, v))
+        SoundManager.GLOBAL_MUSIC_VOL = self._music_vol
         try:
             pygame.mixer.music.set_volume(self._music_vol)
         except Exception:
             pass
+
+    @classmethod
+    def set_global_volumes(cls, sfx=None, music=None):
+        if sfx is not None:
+            cls.GLOBAL_SFX_VOL = max(0.0, min(1.0, float(sfx)))
+        if music is not None:
+            cls.GLOBAL_MUSIC_VOL = max(0.0, min(1.0, float(music)))
+            try:
+                pygame.mixer.music.set_volume(cls.GLOBAL_MUSIC_VOL)
+            except Exception:
+                pass
 
     # ── generation ──────────────────────────────────────────────────────
 
@@ -182,6 +198,10 @@ class SoundManager:
             self._sounds["debuff"]        = self._gen_debuff()
             self._sounds["token"]         = self._gen_token()
             self._sounds["shuffle"]       = self._gen_shuffle()
+            self._sounds["your_turn"]     = self._gen_your_turn()
+            self._sounds["select"]        = self._gen_select()
+            self._sounds["collect"]       = self._gen_collect()
+            self._sounds["inspect"]       = self._gen_inspect()
         except Exception:
             pass  # silently degrade if generation fails
 
@@ -317,8 +337,50 @@ class SoundManager:
         return _sequence((880, 0.06, 'sine'), (1100, 0.09, 'sine'))
 
     def _gen_phase_change(self):
-        # Two-tone blip signaling phase transition
-        return _sequence((330, 0.05, 'square'), (550, 0.08, 'square'))
+        # Bass thud + high ping — signals a meaningful transition
+        frames_thud = int(SAMPLE_RATE * 0.10)
+        t_thud = np.linspace(0, 0.10, frames_thud, endpoint=False)
+        freq_sweep = 180 - 100 * np.linspace(0, 1, frames_thud)
+        phase = np.cumsum(freq_sweep / SAMPLE_RATE) * 2 * math.pi
+        thud = np.sin(phase).astype(np.float32) * _env_exp_decay(frames_thud, 8.0) * 0.8
+        frames_ping = int(SAMPLE_RATE * 0.12)
+        t_ping = np.linspace(0, 0.12, frames_ping, endpoint=False)
+        ping = _sine(t_ping, 880) * _env_exp_decay(frames_ping, 7.0) * 0.6
+        mono = np.concatenate([thud, ping])
+        return _build(mono, 0.40)
+
+    def _gen_your_turn(self):
+        # Rising 3-note arpeggio C4→E4→G4 — uplifting "your turn" signal
+        return _sequence(
+            (262, 0.10, 'square'),
+            (330, 0.10, 'square'),
+            (392, 0.18, 'square'),
+        )
+
+    def _gen_select(self):
+        # Ultra-short triangle tick — cursor movement feedback
+        frames = int(SAMPLE_RATE * 0.05)
+        t = np.linspace(0, 0.05, frames, endpoint=False)
+        raw = _tri(t, 880) * _env_exp_decay(frames, 12.0)
+        return _build(raw, 0.18)
+
+    def _gen_collect(self):
+        # Sparkle shimmer: descending sine + triangle shimmer — card collected
+        frames = int(SAMPLE_RATE * 0.18)
+        t = np.linspace(0, 0.18, frames, endpoint=False)
+        freq = 1400 - 500 * (t / 0.18)  # descend from 1400→900
+        phase = np.cumsum(freq / SAMPLE_RATE) * 2 * math.pi
+        sweep = np.sin(phase).astype(np.float32)
+        shimmer = _tri(t, 1200) * 0.3
+        env = _env_ar(frames, int(0.01 * SAMPLE_RATE), int(0.06 * SAMPLE_RATE))
+        return _build((sweep * 0.7 + shimmer) * env, 0.32)
+
+    def _gen_inspect(self):
+        # Soft sine pluck — card zoom/inspect feedback
+        frames = int(SAMPLE_RATE * 0.12)
+        t = np.linspace(0, 0.12, frames, endpoint=False)
+        raw = _sine(t, 660) * _env_exp_decay(frames, 9.0)
+        return _build(raw, 0.25)
 
     def _gen_buff(self):
         # Ascending two-note power-up

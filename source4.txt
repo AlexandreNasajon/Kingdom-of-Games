@@ -1,0 +1,14 @@
+    def _capture_and_queue_events(self, prev_log_len, one_per_line=False):
+        new_msgs = self.engine.combat_log[prev_log_len:]
+        if not new_msgs:
+            return
+        if one_per_line:
+            # Create one popup per log message so each AI action takes ~1 second
+            for msg in new_msgs:
+                anim = self._infer_anim_type([msg])
+                self.event_queue.append({"lines": [msg], "anim": anim})
+        else:
+            anim = self._infer_anim_type(new_msgs)
+            self.event_queue.append({"lines": list(new_msgs), "anim": anim})
+        if self.event_popup is None:
+            self._next_event_popup()

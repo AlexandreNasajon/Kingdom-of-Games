@@ -35,14 +35,13 @@ NPC_TEMPLATES = {
         "npc_type": "mentor",
         "sprite_name": "npc_guard",
         "dialogue": [
-            "ELDER HAROUN: Ah, another soul drawn to the cards.",
-            "I have spent fifty years mastering this game.",
-            "Cards & Coins is the game of kings.",
-            "Each card has a cost, attack, and defense.",
-            "Build a deck of 20 cards and challenge opponents.",
-            "Enter the arena to prove your worth.",
-            "Win tournaments to earn fame and fortune!",
-            "Now go speak to Tarek. He will test you first.",
+            "ELDER HAROUN: I have sat beneath this desert sky for fifty years, young one.",
+            "In all that time, one truth has never changed: patience is the mightiest weapon.",
+            "Build your deck slowly. Learn each card as you would learn a face.",
+            "A deck of twenty known cards beats a deck of sixty strangers every time.",
+            "The desert does not hurry. Neither should you.",
+            "Visit the Card Shop to build your collection. Then challenge the House of Glory.",
+            "Return to me whenever you wish. I am not going anywhere.",
         ],
     },
     "kid": {
@@ -75,8 +74,9 @@ NPC_TEMPLATES = {
         "npc_type": "merchant",
         "sprite_name": "npc_merchant",
         "dialogue": [
-            "ALDRIC: I trade cards from my travels across the desert.",
-            "Offer me something from your collection and we'll talk.",
+            "ALDRIC: The desert road brought me far, and filled my satchel with wonders.",
+            "Every card I carry has crossed three kingdoms to reach this camp.",
+            "Offer me something from your collection and we shall speak the language of trade.",
         ],
     },
     "merchant_2": {
@@ -85,7 +85,8 @@ NPC_TEMPLATES = {
         "sprite_name": "npc_traveler",
         "dialogue": [
             "ZARA: These cards came all the way from the eastern kingdoms.",
-            "Fancy a trade, traveler?",
+            "The eastern sages say: never hold a card you do not understand.",
+            "Fancy a trade, traveler? Knowledge changes hands here.",
         ],
     },
     "guard": {
@@ -93,9 +94,9 @@ NPC_TEMPLATES = {
         "npc_type": "guard",
         "sprite_name": "npc_guard",
         "dialogue": [
-            "KAELEN: The capital is off limits.",
-            "Only those with fame and fortune may enter.",
-            "Prove yourself in the tournaments first.",
+            "KAELEN: The capital is off limits to the unnamed.",
+            "Only those with fame and fortune may pass through these gates.",
+            "Prove yourself in the tournaments, earn a name, and then we shall speak.",
         ],
     },
     "traveler": {
@@ -103,8 +104,9 @@ NPC_TEMPLATES = {
         "npc_type": "traveler",
         "sprite_name": "npc_traveler",
         "dialogue": [
-            "MIRA: I found this card on the road.",
-            "You can have it if you want!",
+            "MIRA: I found this card half-buried in the dunes at dawn.",
+            "The desert leaves gifts for those who rise early.",
+            "Take it — it chose you, not me.",
         ],
     },
     "influencer": {
@@ -112,9 +114,10 @@ NPC_TEMPLATES = {
         "npc_type": "influencer",
         "sprite_name": "npc_merchant",
         "dialogue": [
-            "LORD VEX: I know what's going to be big next season.",
-            "Want me to spread the word about a card?",
-            "People listen to me... for a price.",
+            "LORD VEX: Value is nothing but collective belief made solid.",
+            "I know which cards the crowd will covet next season — before they do.",
+            "Whisper the right name in the right ear, and markets move like dunes in wind.",
+            "Want me to spread word about a card? People listen to me... for a price.",
         ],
     },
     "collector": {
@@ -122,13 +125,11 @@ NPC_TEMPLATES = {
         "npc_type": "collector",
         "sprite_name": "npc_merchant",
         "dialogue": [
-            "OLD SAMIR: I've spent my whole life collecting cards.",
-            "Let me tell you about the philosophy of the game...",
-            "A card's true value isn't its price, but its story.",
-            "Every card represents a moment in history.",
-            "The desert teaches patience. The market rewards it.",
-            "I'm getting old. Take my collection, young one.",
-            "Use it wisely.",
+            "OLD SAMIR: Rarity is beauty. I have spent fifty years hunting cards no coin can buy.",
+            "Each one I hold carries the echo of the artist who imagined it.",
+            "Do not mistake a card's price for its worth. They are seldom the same thing.",
+            "The desert teaches patience. The collector who waits always finds the rarer piece.",
+            "I am growing old. Trade with me, young one — keep these treasures moving.",
         ],
     },
     "shop_vendor": {
@@ -136,21 +137,22 @@ NPC_TEMPLATES = {
         "npc_type": "shop_vendor",
         "sprite_name": "npc_merchant",
         "dialogue": [
-            "BAZAAR KEEPER: Welcome! Browse my wares.",
-            "I've got packs and singles for every taste.",
+            "BAZAAR KEEPER: Welcome to the Card Shop! Every great deck begins here.",
+            "I carry packs, singles, and the occasional hidden gem.",
+            "Browse at your leisure. The sands of opportunity wait for no one.",
         ],
     },
     "tournament_keeper": {
-        "name": "Arena Master",
+        "name": "Arena Master Gorath",
         "npc_type": "tournament_keeper",
         "sprite_name": "npc_guard",
         "dialogue": [
-            "ARENA MASTER: Welcome to the House of Glory!",
-            "Think you have what it takes to be a champion?",
-            "Enter a tournament and defeat three opponents in a row.",
-            "Win your first to earn a Bronze Medal.",
-            "Climb higher and you could earn Silver, Gold, and beyond!",
-            "Are you ready to compete?",
+            "ARENA MASTER: The House of Glory remembers every battle fought within its walls.",
+            "Glory is earned, never given. A champion who was handed their crown is no champion.",
+            "Enter a tournament, defeat your opponents, and carve your name into these sands.",
+            "Begin in Bronze and climb — Silver, Gold, Platinum, Diamond... and the Kingdom Crown.",
+            "Win and you shall be rewarded with coins and the right to face greater opponents.",
+            "The arena is open. Step inside when you are ready.",
         ],
     },
     "pack_giver": {
@@ -158,26 +160,111 @@ NPC_TEMPLATES = {
         "npc_type": "pack_giver",
         "sprite_name": "npc_merchant",
         "dialogue": [
-            "DUNE MERCHANT: Ah, a newcomer to our desert camp!",
-            "We don't get many visitors out here.",
-            "Take these three card packs — a gift from the sands.",
-            "May fortune favour your draws, traveler.",
+            "DUNE MERCHANT: In the desert, what you give returns tenfold.",
+            "I have traveled these sands longer than memory serves, giving cards to those who need them.",
+            "Take these three packs, newcomer. The sands brought them to me; they are yours now.",
+            "May fortune favour your draws. Every great collection begins with a single card.",
         ],
         "dialogue_registered": [
-            "DUNE MERCHANT: I've already given you your welcome gift.",
-            "The sands are generous, but not twice.",
+            "DUNE MERCHANT: I have already given you your welcome to the desert.",
+            "The sands are generous — but wisdom knows when enough is enough.",
+            "Build your deck, challenge others, and let the cards speak for themselves.",
         ],
     },
-    "stock_broker": {
-        "name": "Broker Selin",
-        "npc_type": "stock_broker",
+    "sergeant_drava": {
+        "name": "Sergeant Drava",
+        "npc_type": "fighter",
+        "sprite_name": "npc_guard",
+        "dialogue": [
+            "SERGEANT DRAVA: Discipline is survival. A soldier without a plan is already defeated.",
+            "I have held this post through three sandstorms and twice as many challengers.",
+            "My deck is built on military principle: organized, layered, relentless.",
+            "Attack cards win battles. Defense cards win wars. Know the difference.",
+            "Challenge me if you believe your deck has the discipline mine does.",
+        ],
+    },
+    "yael_swift": {
+        "name": "Yael the Swift",
+        "npc_type": "fighter",
+        "sprite_name": "npc_traveler",
+        "dialogue": [
+            "YAEL: Speed wins before the enemy knows the game has started.",
+            "Strike first, think second — that is my creed and my victory.",
+            "A slow deck is a dead deck. Fill yours with low-cost, high-damage cards.",
+            "By the time your opponent sets up their strategy, I am already done.",
+            "Keep up with me if you can. Most cannot.",
+        ],
+    },
+    "leila": {
+        "name": "Leila",
+        "npc_type": "rare_merchant",
         "sprite_name": "npc_merchant",
         "dialogue": [
-            "BROKER SELIN: Welcome to the Card Exchange!",
-            "Every card has a market price that shifts with the meta.",
-            "Tournament winners drive up card values. Losers watch theirs fall.",
-            "Buy cheap. Sell high. That's the game within the game.",
-            "Step inside to consult today's prices.",
+            "LEILA: Knowledge is the true rare. I do not sell cards. I sell understanding.",
+            "Every card I carry, I have studied. I know its history, its synergies, its weaknesses.",
+            "Quality over quantity — always. Ten cards you understand are worth sixty you do not.",
+            "Come, show me your collection. I will tell you what is truly precious among it.",
+        ],
+    },
+    "rashid": {
+        "name": "Rashid the Merchant",
+        "npc_type": "merchant",
+        "sprite_name": "npc_merchant",
+        "dialogue": [
+            "RASHID: Trade is the lifeblood of civilization, and cards are its finest currency.",
+            "Every card has a story — and every story has a price that changes with the wind.",
+            "I have traded in twenty cities. The desert market is the most honest of all.",
+            "No walls, no secrets, only supply and demand under an open sky.",
+            "What is yours worth, traveler? Let us find out together.",
+        ],
+    },
+    "the_oracle": {
+        "name": "The Oracle",
+        "npc_type": "mage",
+        "sprite_name": "npc_merchant",
+        "dialogue": [
+            "THE ORACLE: I have seen your victory. I have also seen your defeat.",
+            "Both paths exist. The one you walk depends entirely on the deck you build.",
+            "Fate favors the prepared. Control the draw, control the battle.",
+            "My deck is built not on strength but on inevitability. Every card I play is a prophecy.",
+            "Dare to test your foresight against mine.",
+        ],
+    },
+    "mirabel": {
+        "name": "Mirabel",
+        "npc_type": "mage",
+        "sprite_name": "npc_traveler",
+        "dialogue": [
+            "MIRABEL: Life is the most powerful force in this game — guard it jealously.",
+            "Every life point you lose is a door closing. Every one you heal is a door reopened.",
+            "Do not mistake kindness for weakness. My healing cards have outlasted armies.",
+            "A deck that sustains itself can wait out any storm. Even the desert has an oasis.",
+            "Challenge me, and discover what patience truly looks like.",
+        ],
+    },
+    "cass": {
+        "name": "Cass",
+        "npc_type": "fighter",
+        "sprite_name": "npc_traveler",
+        "dialogue": [
+            "CASS: The wild is honest. Beasts do not bluff. Neither do I.",
+            "I speak the language of creatures that have never known a cage.",
+            "A wurm cares nothing for your strategy. It simply devours everything in its path.",
+            "My deck does not trick you. It overwhelms you with raw, honest force.",
+            "Face my horde when you are ready. Or when you think you are.",
+        ],
+    },
+    "lord_vexar": {
+        "name": "Lord Vexar",
+        "npc_type": "boss",
+        "sprite_name": "npc_guard",
+        "dialogue": [
+            "LORD VEXAR: Power demands respect, and I have earned every grain of both.",
+            "I have broken thirty challengers without losing a single life point.",
+            "You carry the look of someone who believes effort is enough.",
+            "It is not. Genius paired with power — that is what stands before you.",
+            "Defeat me, and I will reward you with more than gold. I will give you respect.",
+            "Fail... and you will at least have learned something worth knowing.",
         ],
     },
 }
@@ -229,6 +316,45 @@ def create_npc_from_template(template_key, x, y):
     elif npc_type == "tournament_keeper":
         for _ in range(5):
             inv.append(get_random_card(Rarity.RARE))
+    elif npc_type == "fighter":
+        for _ in range(4):
+            rarity = Rarity.COMMON if random.random() < 0.7 else Rarity.RARE
+            inv.append(get_random_card(rarity))
+    elif npc_type == "mage":
+        for _ in range(5):
+            rarity = Rarity.RARE if random.random() < 0.5 else Rarity.COMMON
+            inv.append(get_random_card(rarity))
+    elif npc_type == "rare_merchant":
+        for _ in range(8):
+            rarity = Rarity.RARE if random.random() < 0.7 else Rarity.EPIC
+            inv.append(get_random_card(rarity))
+    elif npc_type == "boss":
+        for _ in range(6):
+            rarity = Rarity.RARE if random.random() < 0.5 else Rarity.EPIC
+            inv.append(get_random_card(rarity))
+
+    # ── Specialty deck builders ────────────────────────────────────────────
+    def _build_keyword_deck(keywords, size=20, common_ratio=0.6, rare_ratio=0.35):
+        """Build a deck weighted toward cards matching any of the given keywords."""
+        from cards import ALL_CARDS
+        matched = [c for c in ALL_CARDS
+                   if any(kw.lower() in c.name.lower() for kw in keywords)]
+        rest_common = [c for c in ALL_CARDS if c.rarity == Rarity.COMMON and c not in matched]
+        rest_rare   = [c for c in ALL_CARDS if c.rarity == Rarity.RARE   and c not in matched]
+        result = []
+        for _ in range(size):
+            roll = random.random()
+            if matched and roll < 0.55:
+                result.append(random.choice(matched))
+            elif roll < 0.55 + common_ratio * 0.45 and rest_common:
+                result.append(random.choice(rest_common))
+            elif rest_rare:
+                result.append(random.choice(rest_rare))
+            elif matched:
+                result.append(random.choice(matched))
+            else:
+                result.append(get_random_card(Rarity.COMMON))
+        return result
 
     # ── Duel deck (20 cards for NPCs that can be challenged) ──────────────
     if npc_type == "mentor":
@@ -252,6 +378,24 @@ def create_npc_from_template(template_key, x, y):
         for _ in range(20):
             r2 = random.random()
             deck.append(get_random_card(Rarity.COMMON if r2 < 0.3 else (Rarity.RARE if r2 < 0.8 else Rarity.EPIC)))
+    elif npc_type == "fighter":
+        # Military/combat themed deck
+        deck = _build_keyword_deck(
+            ["Soldier", "Guard", "Knight", "Captain", "Sergeant", "Recruit",
+             "Squire", "Battle", "Blade", "Sword", "Commander", "Infantry"],
+            size=20)
+    elif npc_type == "mage":
+        # Spell/control/ability themed deck
+        deck = _build_keyword_deck(
+            ["Arcane", "Oracle", "Wisdom", "Knowledge", "Mind", "Pact",
+             "Divination", "Inspiration", "Library", "Scroll", "Magic",
+             "Heal", "Angel", "Blessing", "Reviv", "Resurrect", "Spirit"],
+            size=20)
+    elif npc_type in ("rare_merchant", "boss"):
+        # Strong mixed deck with rares/epics
+        for _ in range(20):
+            r2 = random.random()
+            deck.append(get_random_card(Rarity.COMMON if r2 < 0.2 else (Rarity.RARE if r2 < 0.7 else Rarity.EPIC)))
 
     influence = []
     if npc_type == "influencer":

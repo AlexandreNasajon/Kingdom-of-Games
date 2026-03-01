@@ -6,6 +6,7 @@ from core.assets import AssetManager
 from core.renderer import Fonts, Renderer
 from core.input_handler import InputHandler
 from systems.economy import Economy
+from systems.sound_manager import SoundManager
 from systems.pack_system import generate_pack
 from systems.map_generator import generate_village_map, generate_npcs, generate_shop_interior
 from systems.save_system import save_game, load_game
@@ -16,9 +17,9 @@ from states.menu import MenuState
 from states.shop import ShopState
 from states.collection import CollectionState, DeckSelectState, DeckEditState
 from states.tournament import TournamentState
-from states.stock_exchange import StockExchangeState
 from states.trade import NPCChoiceState, TradeState, PackOpenState
 from states.match_state import MatchState
+from states.settings_state import SettingsState
 
 
 class Game:
@@ -50,6 +51,18 @@ class Game:
         self.quest_flags = {}
         self.economy = None
         self.meta_cards = [] # List of card names that won tournaments
+        self.qol_settings = {
+            "reduced_motion": False,
+            "screen_shake_scale": 1.0,
+            "show_tutorial_hints": True,
+            "show_fps": False,
+            "compact_hud": False,
+            "ui_scale": 1.0,
+            "music_volume": 0.55,
+            "sfx_volume": 0.55,
+            "auto_save_after_duels": True,
+        }
+        self.settings_return_state = STATE_TITLE
 
         self.is_moving = False
         self.grid_x = 0
@@ -97,11 +110,11 @@ class Game:
             "deck_select": DeckSelectState(self),
             "deck_edit": DeckEditState(self),
             "tournament": TournamentState(self),
-            "stock_exchange": StockExchangeState(self),
             "npc_choice": NPCChoiceState(self),
             "trade": TradeState(self),
             "pack_opening": PackOpenState(self),
             "match": MatchState(self),
+            "settings": SettingsState(self),
         }
 
         self._state_map = {
@@ -114,11 +127,11 @@ class Game:
             STATE_DECK_SELECT: "deck_select",
             STATE_DECK_EDIT: "deck_edit",
             STATE_TOURNAMENT: "tournament",
-            STATE_STOCK_EXCHANGE: "stock_exchange",
             STATE_NPC_CHOICE: "npc_choice",
             STATE_TRADE: "trade",
             STATE_PACK_OPENING: "pack_opening",
             STATE_MATCH: "match",
+            STATE_SETTINGS: "settings",
         }
 
     def start_new_game(self):
@@ -157,6 +170,11 @@ class Game:
         self.pack_zoomed = False
         self.current_editing_deck = None
         self.dialogue_callback = None
+        self.settings_return_state = STATE_OVERWORLD
+        SoundManager.set_global_volumes(
+            sfx=self.qol_settings.get("sfx_volume", 0.55),
+            music=self.qol_settings.get("music_volume", 0.55),
+        )
 
         # Reset tournament state
         self.tournament_active = False
@@ -169,6 +187,10 @@ class Game:
 
     def do_load_game(self):
         if load_game(self):
+            SoundManager.set_global_volumes(
+                sfx=self.qol_settings.get("sfx_volume", 0.55),
+                music=self.qol_settings.get("music_volume", 0.55),
+            )
             self.is_interior = False
             self.saved_overworld = None
             self.tile_map = generate_village_map(self.map_width, self.map_height, self.asset_mgr.asset_id_map)
@@ -235,12 +257,6 @@ class Game:
     def enter_arena(self):
         self.state = STATE_TOURNAMENT
 
-    def enter_stock_exchange(self):
-        se_state = self.states.get("stock_exchange")
-        if se_state:
-            se_state.enter()
-        self.state = STATE_STOCK_EXCHANGE
-
     def start_tournament_match(self):
         """Start the current tournament round as a real match."""
         opp_idx = self.tournament_round - 1
@@ -295,6 +311,12 @@ class Game:
         self.current_pack = []
         self.pack_selected_index = 0
         self.pack_zoomed = False
+        # Reset the pack opening state's internal cursor/zoom each time
+        pack_state = self.states.get("pack_opening")
+        if pack_state:
+            pack_state.pack_cursor = 0
+            pack_state.zoom_mode = False
+            pack_state._opened_sound_played = False
         if pack_type == "starter":
             for _ in range(3):
                 new_cards = generate_pack("regular")
@@ -311,12 +333,33 @@ class Game:
                 self.economy.on_pack_opened()
 
     async def run(self):
+        import math
+        _prev_state = self.state
+        _fade_alpha = 0          # 0 = fully visible, 255 = black screen
+        _fade_dir = 0            # -1 = fading in (clearing black), 0 = idle
+        _fade_surf = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT))
+        _fade_surf.fill((0, 0, 0))
+
         while True:
             inp = self.input_handler.poll(self.state, self.is_moving)
             state_key = self._state_map.get(self.state)
             if state_key and state_key in self.states:
                 self.states[state_key].update(inp)
                 self.states[state_key].draw()
+
+            # Fade transition: when state changes, start a fade-in from black
+            if self.state != _prev_state:
+                _prev_state = self.state
+                _fade_alpha = 200   # start from near-black and fade in
+                _fade_dir = -1      # fade in direction
+
+            if _fade_dir == -1:
+                _fade_alpha = max(0, _fade_alpha - 18)
+                if _fade_alpha == 0:
+                    _fade_dir = 0
+                _fade_surf.set_alpha(_fade_alpha)
+                self.screen.blit(_fade_surf, (0, 0))
+
             pygame.display.flip()
             self.clock.tick(FPS)
             await asyncio.sleep(0)

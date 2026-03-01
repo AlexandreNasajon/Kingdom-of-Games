@@ -1,8 +1,14 @@
 import pygame
 import random
 from core.constants import *
-from core.renderer import draw_rect_alpha, draw_panel
+from core.renderer import draw_rect_alpha, draw_panel, draw_gradient_rect
 from cards import Rarity
+from systems.sound_manager import SoundManager
+
+_RARITY_ORDER = {Rarity.EPIC: 0, Rarity.RARE: 1, Rarity.COMMON: 2}
+
+def _card_sort_key(c):
+    return (_RARITY_ORDER.get(c.rarity, 9), c.cost, c.name)
 
 
 def _card_value(card, economy=None):
@@ -139,41 +145,62 @@ class NPCChoiceState:
         g.states["overworld"].draw()
 
         overlay = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
-        overlay.fill((0, 0, 0, 60))
+        overlay.fill((8, 4, 2, 85))
         screen.blit(overlay, (0, 0))
 
-        rect = pygame.Rect(80, 100, SCREEN_WIDTH - 160, 380)
-        draw_panel(screen, rect, border_radius=10)
+        rect = pygame.Rect(80, 90, SCREEN_WIDTH - 160, 390)
+        draw_panel(screen, rect, border_radius=12)
 
-        name_text = r.fonts.title.render(npc.name, True, COLOR_HIGHLIGHT)
-        screen.blit(name_text, (rect.centerx - name_text.get_width() // 2, rect.y + 16))
+        # Interior warm gradient
+        inner_r = rect.inflate(-4, -4)
+        draw_gradient_rect(screen, inner_r, (52, 36, 16), (26, 17, 8))
 
-        type_text = r.fonts.small.render(f"[{npc.npc_type.replace('_', ' ').title()}]", True, COLOR_TEXT_DIM)
-        screen.blit(type_text, (rect.centerx - type_text.get_width() // 2, rect.y + 52))
+        # Header section
+        header_rect = pygame.Rect(rect.x + 6, rect.y + 6, rect.width - 12, 46)
+        draw_gradient_rect(screen, header_rect, (74, 52, 22), (50, 34, 14))
+        pygame.draw.rect(screen, (195, 162, 72), header_rect, 1, border_radius=8)
+
+        name_shadow = r.fonts.title.render(npc.name, True, (0, 0, 0))
+        name_text = r.fonts.title.render(npc.name, True, (248, 222, 148))
+        screen.blit(name_shadow, (rect.centerx - name_text.get_width() // 2 + 1, rect.y + 13))
+        screen.blit(name_text, (rect.centerx - name_text.get_width() // 2, rect.y + 12))
+
+        # Header separator with gem dots
+        pygame.draw.line(screen, (170, 138, 58), (rect.x + 12, rect.y + 54), (rect.right - 12, rect.y + 54), 1)
+        for gi in range(5):
+            gx = rect.x + 12 + gi * (rect.width - 24) // 4
+            pygame.draw.circle(screen, (190, 155, 68), (gx, rect.y + 54), 2)
+
+        type_text = r.fonts.small.render(f"[ {npc.npc_type.replace('_', ' ').title()} ]", True, (185, 158, 105))
+        screen.blit(type_text, (rect.centerx - type_text.get_width() // 2, rect.y + 60))
 
         if npc.dialogue:
             greet = npc.dialogue[0]
-            greet_surf = r.fonts.small.render(greet[:60], True, (220, 200, 170))
-            screen.blit(greet_surf, (rect.x + 24, rect.y + 85))
+            greet_surf = r.fonts.small.render(greet[:60], True, (228, 210, 175))
+            screen.blit(greet_surf, (rect.x + 24, rect.y + 86))
 
         options = self._get_options(npc)
         for i, opt in enumerate(options):
-            oy = rect.y + 140 + i * 50
+            oy = rect.y + 148 + i * 50
             is_sel = (i == self.index)
-            btn_rect = pygame.Rect(rect.centerx - 80, oy, 160, 38)
+            btn_rect = pygame.Rect(rect.centerx - 100, oy, 200, 40)
 
             if is_sel:
-                draw_rect_alpha(screen, (60, 50, 35, 200), btn_rect, border_radius=8)
-                pygame.draw.rect(screen, (200, 170, 80), btn_rect, 2, border_radius=8)
-                color = (255, 220, 120)
-                pygame.draw.polygon(screen, (200, 170, 80),
-                                    [(btn_rect.x + 8, oy + 19), (btn_rect.x + 14, oy + 15), (btn_rect.x + 14, oy + 23)])
+                draw_gradient_rect(screen, btn_rect, (68, 50, 24), (46, 32, 14))
+                pygame.draw.rect(screen, (210, 178, 82), btn_rect, 2, border_radius=8)
+                color = (255, 228, 128)
+                # Selection arrow
+                ax = btn_rect.x + 10
+                ay = btn_rect.centery
+                pygame.draw.polygon(screen, (215, 182, 82),
+                                    [(ax, ay - 5), (ax + 7, ay), (ax, ay + 5)])
             else:
-                draw_rect_alpha(screen, (30, 25, 18, 140), btn_rect, border_radius=8)
-                color = (150, 140, 120)
+                draw_rect_alpha(screen, (32, 22, 10, 150), btn_rect, border_radius=8)
+                pygame.draw.rect(screen, (90, 72, 38), btn_rect, 1, border_radius=8)
+                color = (175, 158, 122)
 
             txt = r.fonts.normal.render(opt, True, color)
-            screen.blit(txt, (btn_rect.centerx - txt.get_width() // 2, oy + 7))
+            screen.blit(txt, (btn_rect.centerx - txt.get_width() // 2, oy + 8))
 
 
 class TradeState:
@@ -206,8 +233,8 @@ class TradeState:
         if not npc:
             return
 
-        npc_inv = npc.inventory
-        player_inv = g.inventory
+        npc_inv = sorted(npc.inventory, key=_card_sort_key)
+        player_inv = sorted(g.inventory, key=_card_sort_key)
         cols = 3
         vis_rows = 2
 
@@ -308,15 +335,21 @@ class TradeState:
         screen = g.screen
         npc = g.current_interacting_npc
 
-        screen.fill(COLOR_BG)
+        draw_gradient_rect(screen, (0, 0, SCREEN_WIDTH, SCREEN_HEIGHT), (48, 34, 14), (20, 13, 5))
 
         if not npc:
             return
 
-        header = r.fonts.title.render(f"Trade: {npc.name}", True, COLOR_TEXT)
-        screen.blit(header, (20, 6))
-        coins_txt = r.fonts.small.render(f"Coins: {g.coins}", True, (255, 215, 0))
-        screen.blit(coins_txt, (SCREEN_WIDTH - 110, 12))
+        # Header bar
+        draw_gradient_rect(screen, pygame.Rect(0, 0, SCREEN_WIDTH, 36), (68, 48, 22), (44, 30, 12))
+        pygame.draw.line(screen, (175, 142, 62), (0, 35), (SCREEN_WIDTH, 35), 1)
+
+        header_shadow = r.fonts.title.render(f"Trade: {npc.name}", True, (0, 0, 0))
+        header = r.fonts.title.render(f"Trade: {npc.name}", True, (242, 218, 148))
+        screen.blit(header_shadow, (21, 5))
+        screen.blit(header, (20, 4))
+        coins_txt = r.fonts.small.render(f"◈ {g.coins}g", True, (225, 192, 80))
+        screen.blit(coins_txt, (SCREEN_WIDTH - 100, 10))
 
         margin = 8
         panel_w = (SCREEN_WIDTH - margin * 3) // 2
@@ -326,21 +359,21 @@ class TradeState:
         left_rect = pygame.Rect(margin, top_y, panel_w, panel_h)
         right_rect = pygame.Rect(margin * 2 + panel_w, top_y, panel_w, panel_h)
 
-        draw_rect_alpha(screen, (50, 35, 25, 120), left_rect, border_radius=6)
-        draw_rect_alpha(screen, (25, 35, 50, 120), right_rect, border_radius=6)
+        draw_rect_alpha(screen, (52, 36, 16, 160), left_rect, border_radius=6)
+        draw_rect_alpha(screen, (36, 24, 10, 160), right_rect, border_radius=6)
 
         if self.side == "npc":
-            pygame.draw.rect(screen, COLOR_HIGHLIGHT, left_rect, 2, border_radius=6)
-            pygame.draw.rect(screen, (50, 45, 35), right_rect, 1, border_radius=6)
+            pygame.draw.rect(screen, (210, 175, 80), left_rect, 2, border_radius=6)
+            pygame.draw.rect(screen, (88, 70, 38), right_rect, 1, border_radius=6)
         else:
-            pygame.draw.rect(screen, (50, 45, 35), left_rect, 1, border_radius=6)
-            pygame.draw.rect(screen, COLOR_HIGHLIGHT, right_rect, 2, border_radius=6)
+            pygame.draw.rect(screen, (88, 70, 38), left_rect, 1, border_radius=6)
+            pygame.draw.rect(screen, (210, 175, 80), right_rect, 2, border_radius=6)
 
-        lbl_l = r.fonts.small.render(f"{npc.name}'s Cards [LB]", True,
-                                     (255, 140, 100) if self.side == "npc" else COLOR_TEXT_DIM)
+        lbl_l = r.fonts.small.render(f"⚔ {npc.name}'s Cards  [LB]", True,
+                                     (255, 200, 100) if self.side == "npc" else (140, 118, 72))
         screen.blit(lbl_l, (left_rect.x + 6, left_rect.y + 2))
-        lbl_r = r.fonts.small.render("Your Cards [RB]", True,
-                                     (100, 180, 255) if self.side == "player" else COLOR_TEXT_DIM)
+        lbl_r = r.fonts.small.render("◆ Your Cards  [RB]", True,
+                                     (220, 195, 120) if self.side == "player" else (140, 118, 72))
         screen.blit(lbl_r, (right_rect.x + 6, right_rect.y + 2))
 
         cols = 3
@@ -348,36 +381,40 @@ class TradeState:
         gap = 8
         card_y = top_y + 22
 
-        self._draw_grid(screen, r, npc.inventory, self.npc_cursor if self.side == "npc" else -1,
+        _npc_sorted = sorted(npc.inventory, key=_card_sort_key)
+        _player_sorted = sorted(g.inventory, key=_card_sort_key)
+        self._draw_grid(screen, r, _npc_sorted, self.npc_cursor if self.side == "npc" else -1,
                         left_rect.x + 6, card_y, panel_w - 12, cols, cw, ch, gap, self.npc_scroll, g.economy)
-        self._draw_grid(screen, r, g.inventory, self.player_cursor if self.side == "player" else -1,
+        self._draw_grid(screen, r, _player_sorted, self.player_cursor if self.side == "player" else -1,
                         right_rect.x + 6, card_y, panel_w - 12, cols, cw, ch, gap, self.player_scroll, g.economy)
 
         sel_card = None
-        if self.side == "npc" and npc.inventory and self.npc_cursor < len(npc.inventory):
-            sel_card = npc.inventory[self.npc_cursor]
-        elif self.side == "player" and g.inventory and self.player_cursor < len(g.inventory):
-            sel_card = g.inventory[self.player_cursor]
+        if self.side == "npc" and _npc_sorted and self.npc_cursor < len(_npc_sorted):
+            sel_card = _npc_sorted[self.npc_cursor]
+        elif self.side == "player" and _player_sorted and self.player_cursor < len(_player_sorted):
+            sel_card = _player_sorted[self.player_cursor]
 
         info_y = SCREEN_HEIGHT - 52
         if sel_card:
             val = _card_value(sel_card, g.economy)
-            info = f"{sel_card.name}  |  {sel_card.rarity.name}  |  Value: {val} coins"
-            surf = r.fonts.small.render(info, True, COLOR_TEXT)
-            draw_rect_alpha(screen, (0, 0, 0, 180), (4, info_y - 2, SCREEN_WIDTH - 8, 22), border_radius=4)
+            info = f"{sel_card.name}  ·  {sel_card.rarity.name}  ·  Value: {val}g"
+            surf = r.fonts.small.render(info, True, (228, 208, 165))
+            draw_rect_alpha(screen, (22, 14, 6, 200), (4, info_y - 2, SCREEN_WIDTH - 8, 22), border_radius=4)
+            pygame.draw.rect(screen, (120, 95, 45), (4, info_y - 2, SCREEN_WIDTH - 8, 22), 1, border_radius=4)
             screen.blit(surf, (10, info_y))
 
         npc_sel_txt = self.selected_npc_card.name if self.selected_npc_card else "---"
         player_sel_txt = self.selected_player_card.name if self.selected_player_card else "---"
-        swap_line = f"Swap: [{npc_sel_txt}]  <->  [{player_sel_txt}]"
-        swap_surf = r.fonts.small.render(swap_line, True, (200, 180, 120))
-        draw_rect_alpha(screen, (0, 0, 0, 160), (4, info_y + 20, SCREEN_WIDTH - 8, 20), border_radius=4)
+        swap_line = f"Offer: [ {npc_sel_txt} ]   ↔   Give: [ {player_sel_txt} ]"
+        swap_surf = r.fonts.small.render(swap_line, True, (210, 185, 120))
+        draw_rect_alpha(screen, (18, 12, 5, 200), (4, info_y + 20, SCREEN_WIDTH - 8, 20), border_radius=4)
+        pygame.draw.rect(screen, (100, 80, 36), (4, info_y + 20, SCREEN_WIDTH - 8, 20), 1, border_radius=4)
         screen.blit(swap_surf, (10, info_y + 20))
 
         if self.confirm_mode:
             self._draw_confirm(screen, r)
 
-        hint = r.fonts.tiny.render("A: Select | B: Deselect/Back | LB/RB: Switch Side", True, COLOR_TEXT_DIM)
+        hint = r.fonts.tiny.render("A: Select  |  B: Deselect / Back  |  LB / RB: Switch Side", True, (148, 125, 78))
         screen.blit(hint, (SCREEN_WIDTH // 2 - hint.get_width() // 2, SCREEN_HEIGHT - 14))
 
     def _draw_grid(self, screen, r, cards, cursor_idx, x0, y0, pw, cols, cw, ch, gap, scroll, economy):
@@ -415,97 +452,218 @@ class TradeState:
 
     def _draw_confirm(self, screen, r):
         overlay = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
-        overlay.fill((0, 0, 0, 160))
+        overlay.fill((8, 5, 2, 170))
         screen.blit(overlay, (0, 0))
 
-        popup_w, popup_h = 340, 140
+        popup_w, popup_h = 360, 150
         px = SCREEN_WIDTH // 2 - popup_w // 2
         py = SCREEN_HEIGHT // 2 - popup_h // 2
-        draw_panel(screen, (px, py, popup_w, popup_h), border_radius=10)
+        draw_panel(screen, (px, py, popup_w, popup_h), border_radius=12)
+
+        # Interior gradient
+        draw_gradient_rect(screen, pygame.Rect(px + 4, py + 4, popup_w - 8, popup_h - 8),
+                           (54, 38, 18), (28, 18, 8))
+
+        # Header bar
+        draw_gradient_rect(screen, pygame.Rect(px + 6, py + 6, popup_w - 12, 36),
+                           (74, 52, 22), (50, 34, 14))
+        pygame.draw.rect(screen, (195, 162, 72), (px + 6, py + 6, popup_w - 12, 36), 1, border_radius=6)
 
         nc, pc = self.selected_npc_card, self.selected_player_card
         economy = self.game.economy
         nv, pv = _card_value(nc, economy), _card_value(pc, economy)
 
-        title = r.fonts.normal.render("Confirm Trade?", True, COLOR_TEXT)
+        title_sh = r.fonts.normal.render("Confirm Trade?", True, (0, 0, 0))
+        title = r.fonts.normal.render("Confirm Trade?", True, (248, 222, 148))
+        screen.blit(title_sh, (px + popup_w // 2 - title.get_width() // 2 + 1, py + 13))
         screen.blit(title, (px + popup_w // 2 - title.get_width() // 2, py + 12))
 
-        line1 = r.fonts.small.render(f"Give: {pc.name} ({pv}c)", True, (100, 180, 255))
-        line2 = r.fonts.small.render(f"Get:  {nc.name} ({nv}c)", True, (255, 140, 100))
-        screen.blit(line1, (px + 20, py + 50))
-        screen.blit(line2, (px + 20, py + 72))
+        pygame.draw.line(screen, (160, 130, 58), (px + 14, py + 44), (px + popup_w - 14, py + 44), 1)
 
-        hint = r.fonts.small.render("[A] Confirm   [B] Cancel", True, (200, 180, 120))
-        screen.blit(hint, (px + popup_w // 2 - hint.get_width() // 2, py + 105))
+        line1 = r.fonts.small.render(f"Give away:  {pc.name}  ({pv}g)", True, (220, 160, 100))
+        line2 = r.fonts.small.render(f"Receive:      {nc.name}  ({nv}g)", True, (160, 220, 140))
+        screen.blit(line1, (px + 20, py + 52))
+        screen.blit(line2, (px + 20, py + 74))
+
+        hint = r.fonts.small.render("[A] Confirm   [B] Cancel", True, (205, 182, 118))
+        screen.blit(hint, (px + popup_w // 2 - hint.get_width() // 2, py + 112))
 
 
 class PackOpenState:
+    COLS = 5
+    GAP = 14
+
     def __init__(self, game):
         self.game = game
         self.pack_cursor = 0
+        self.zoom_mode = False
+        self._sound = SoundManager()
+        self._opened_sound_played = False
+
+    # ------------------------------------------------------------------
+    # Layout helpers
+    # ------------------------------------------------------------------
+
+    def _grid_params(self, n):
+        """Return (cols, rows, card_w, card_h, sx, sy) that fit the screen."""
+        cols = self.COLS
+        rows = (n + cols - 1) // cols
+        gap = self.GAP
+
+        # Fit width
+        avail_w = SCREEN_WIDTH - 40
+        card_w = (avail_w - (cols - 1) * gap) // cols
+        card_h = round(card_w * CARD_HEIGHT / CARD_WIDTH)
+
+        # Clamp height: reserve top 72 px for title+counter, bottom 40 px for hints
+        header_h = 72
+        footer_h = 40
+        avail_h = SCREEN_HEIGHT - header_h - footer_h
+        max_card_h = (avail_h - (rows - 1) * gap) // rows
+        if card_h > max_card_h:
+            card_h = max_card_h
+            card_w = round(card_h * CARD_WIDTH / CARD_HEIGHT)
+
+        total_w = cols * card_w + (cols - 1) * gap
+        total_h = rows * card_h + (rows - 1) * gap
+        sx = (SCREEN_WIDTH - total_w) // 2
+        sy = header_h + (avail_h - total_h) // 2
+
+        return cols, rows, card_w, card_h, sx, sy
+
+    # ------------------------------------------------------------------
+    # Update
+    # ------------------------------------------------------------------
 
     def update(self, inp):
         g = self.game
         if not g.current_pack:
             g.state = STATE_OVERWORLD
+            self._opened_sound_played = False
             return
 
-        if inp["dx"] != 0:
-            self.pack_cursor += inp["dx"]
-            self.pack_cursor = max(0, min(len(g.current_pack) - 1, self.pack_cursor))
-            pygame.time.wait(150)
-        if inp["interact"]:
-            g.pack_zoomed = True
-            pygame.time.wait(200)
-        elif inp["cancel"]:
-            if g.pack_zoomed:
-                g.pack_zoomed = False
-                pygame.time.wait(200)
-            else:
+        # Play pack-open sparkle sound once per pack
+        if not self._opened_sound_played:
+            self._sound.play("collect")
+            self._opened_sound_played = True
+
+        n = len(g.current_pack)
+        cols = self.COLS
+        rows = (n + cols - 1) // cols
+
+        dx, dy = inp["dx"], inp["dy"]
+
+        if self.zoom_mode:
+            # Navigate cards in zoom; any confirm/cancel exits zoom
+            if dx != 0:
+                self.pack_cursor = (self.pack_cursor + dx) % n
+            elif dy != 0:
+                cur_row = self.pack_cursor // cols
+                cur_col = self.pack_cursor % cols
+                new_row = (cur_row + dy) % rows
+                new_i = new_row * cols + cur_col
+                if new_i >= n:
+                    new_i = n - 1
+                self.pack_cursor = new_i
+            elif inp["interact"] or inp["cancel"]:
+                self.zoom_mode = False
+        else:
+            # Grid navigation
+            if dx != 0:
+                new_i = self.pack_cursor + dx
+                self.pack_cursor = max(0, min(n - 1, new_i))
+            elif dy != 0:
+                cur_row = self.pack_cursor // cols
+                cur_col = self.pack_cursor % cols
+                new_row = max(0, min(rows - 1, cur_row + dy))
+                new_i = new_row * cols + cur_col
+                if new_i >= n:
+                    new_i = n - 1
+                self.pack_cursor = new_i
+            elif inp["interact"]:
+                self.zoom_mode = True
+            elif inp["cancel"]:
                 g.state = STATE_OVERWORLD
-            return
+
+    # ------------------------------------------------------------------
+    # Draw
+    # ------------------------------------------------------------------
 
     def draw(self):
         g = self.game
         r = g.renderer
         screen = g.screen
-
-        screen.fill(COLOR_BG)
-
-        header = r.fonts.title.render("PACK OPENED!", True, (255, 215, 0))
-        screen.blit(header, (SCREEN_WIDTH // 2 - header.get_width() // 2, 20))
-
         cards = g.current_pack
         if not cards:
             return
 
-        cols = min(len(cards), 5)
-        card_w, card_h = CARD_WIDTH, CARD_HEIGHT
-        gap = 16
-        total_w = cols * card_w + (cols - 1) * gap
-        sx = (SCREEN_WIDTH - total_w) // 2
+        n = len(cards)
+        cols, rows, card_w, card_h, sx, sy = self._grid_params(n)
+        gap = self.GAP
 
-        rows = (len(cards) + cols - 1) // cols
-        for row in range(rows):
-            for col in range(cols):
-                i = row * cols + col
-                if i >= len(cards):
-                    break
-                card = cards[i]
-                x = sx + col * (card_w + gap)
-                y = 80 + row * (card_h + 20)
-                hover = (i == self.pack_cursor)
-                r.draw_card(card, x, y, card_w, card_h, hover=hover, show_rarity=True)
+        # Background — desert dusk
+        draw_gradient_rect(screen, (0, 0, SCREEN_WIDTH, SCREEN_HEIGHT), (44, 30, 12), (18, 11, 4))
 
-        if g.pack_zoomed and self.pack_cursor < len(cards):
+        # Header bar
+        draw_gradient_rect(screen, pygame.Rect(0, 0, SCREEN_WIDTH, 66), (68, 48, 22), (42, 28, 10))
+        pygame.draw.line(screen, (178, 144, 62), (0, 65), (SCREEN_WIDTH, 65), 1)
+
+        # Title
+        header_sh = r.fonts.title.render("PACK OPENED!", True, (0, 0, 0))
+        header = r.fonts.title.render("PACK OPENED!", True, (255, 220, 80))
+        screen.blit(header_sh, (SCREEN_WIDTH // 2 - header.get_width() // 2 + 1, 9))
+        screen.blit(header, (SCREEN_WIDTH // 2 - header.get_width() // 2, 8))
+
+        # Card counter
+        counter = r.fonts.small.render(
+            f"Card {self.pack_cursor + 1} / {n}", True, (205, 185, 135)
+        )
+        screen.blit(counter, (SCREEN_WIDTH // 2 - counter.get_width() // 2, 42))
+
+        # Grid
+        for i, card in enumerate(cards):
+            row = i // cols
+            col = i % cols
+            x = sx + col * (card_w + gap)
+            y = sy + row * (card_h + gap)
+            is_cursor = (i == self.pack_cursor)
+
+            # Gold glow behind cursor card
+            if is_cursor:
+                glow = pygame.Surface((card_w + 10, card_h + 10), pygame.SRCALPHA)
+                pygame.draw.rect(glow, (255, 215, 0, 100), glow.get_rect(), border_radius=8)
+                screen.blit(glow, (x - 5, y - 5))
+
+            r.draw_card(card, x, y, card_w, card_h, hover=is_cursor, show_rarity=True)
+
+        # Zoom overlay
+        if self.zoom_mode and self.pack_cursor < n:
             overlay = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
-            overlay.fill((0, 0, 0, 180))
+            overlay.fill((0, 0, 0, 195))
             screen.blit(overlay, (0, 0))
-            big_w, big_h = card_w * 2, card_h * 2
+
+            big_w = int(CARD_WIDTH * 2.1)
+            big_h = int(CARD_HEIGHT * 2.1)
             bx = SCREEN_WIDTH // 2 - big_w // 2
             by = SCREEN_HEIGHT // 2 - big_h // 2
             r.draw_card(cards[self.pack_cursor], bx, by, big_w, big_h, show_rarity=True)
 
-        hint_text = "A: Zoom | B: Close Zoom" if g.pack_zoomed else "D-Pad: Browse | A: Zoom | B: Done"
-        hint = r.fonts.small.render(hint_text, True, COLOR_TEXT_DIM)
-        screen.blit(hint, (SCREEN_WIDTH // 2 - hint.get_width() // 2, SCREEN_HEIGHT - 30))
+            # Navigation arrows
+            if self.pack_cursor > 0:
+                al = r.fonts.title.render("◄", True, (255, 215, 0))
+                screen.blit(al, (bx - al.get_width() - 12,
+                                 by + big_h // 2 - al.get_height() // 2))
+            if self.pack_cursor < n - 1:
+                ar = r.fonts.title.render("►", True, (255, 215, 0))
+                screen.blit(ar, (bx + big_w + 12,
+                                 by + big_h // 2 - ar.get_height() // 2))
+
+            hint_text = "◄/► Navigate   |   A / B  Close"
+        else:
+            hint_text = "D-Pad: Browse   |   A: Zoom   |   B: Done"
+
+        hint = r.fonts.small.render(hint_text, True, (165, 142, 92))
+        draw_rect_alpha(screen, (0, 0, 0, 130),
+                        (SCREEN_WIDTH // 2 - hint.get_width() // 2 - 10, SCREEN_HEIGHT - 32,
+                         hint.get_width() + 20, 20), border_radius=5)
+        screen.blit(hint, (SCREEN_WIDTH // 2 - hint.get_width() // 2, SCREEN_HEIGHT - 28))

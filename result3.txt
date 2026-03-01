@@ -1,0 +1,4 @@
+Card: Grey Digger Rat
+Effects: [<TriggerType.ENTER: 'enter'>, <TriggerType.DEATH: 'death'>]
+Log after: ['Player draws a card. (+2 coins)', 'Player deploys Grey Digger Rat (3/1)']
+Pending choice: False

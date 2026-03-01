@@ -21,11 +21,12 @@ class Particle:
         self.decay = decay
 
     def update(self):
-        self.x += self.vx
-        self.y += self.vy
-        self.vx *= self.decay
-        self.vy *= self.decay
-        self.life -= 1
+        speed = OVERWORLD_SPEED_MULTIPLIER
+        self.x += self.vx * speed
+        self.y += self.vy * speed
+        self.vx *= self.decay ** speed
+        self.vy *= self.decay ** speed
+        self.life -= speed
 
     @property
     def alpha(self):
@@ -53,34 +54,36 @@ class ParticleSystem:
             self.footprints.pop(0)
 
     def _spawn_one_wind(self, camera_x, camera_y, speed_mult=1.0):
-        sx = camera_x + SCREEN_WIDTH + random.randint(0, 20)
-        sy = camera_y + random.randint(0, SCREEN_HEIGHT)
-        spd_x = random.uniform(-4.0, -1.5) * speed_mult
-        spd_y = random.uniform(-0.4, 0.4)
-        size = random.randint(1, 4)
-        life = random.randint(90, 200)
+        sx = camera_x + SCREEN_WIDTH + random.randint(0, 30)
+        sy = camera_y + random.randint(-20, SCREEN_HEIGHT + 20)
+        spd_x = random.uniform(-5.5, -2.0) * speed_mult
+        spd_y = random.uniform(-0.6, 0.6)
+        size = random.randint(1, 5)
+        life = random.randint(100, 240)
+        # Pale, sun-bleached sand/dust palette
         color_variants = [
-            (215, 195, 155), (200, 180, 140), (230, 210, 165), (190, 172, 132),
+            (220, 198, 152), (205, 182, 138), (235, 215, 168), (195, 174, 130),
+            (240, 224, 185), (180, 162, 120),
         ]
         self.wind_particles.append(Particle(
-            sx, sy, spd_x, spd_y, life, random.choice(color_variants), size, 0.992
+            sx, sy, spd_x, spd_y, life, random.choice(color_variants), size, 0.990
         ))
 
     def spawn_wind(self, camera_x, camera_y):
-        # Manage wind gusts
-        self._gust_timer -= 1
+        # Manage wind gusts — more frequent in a desolate desert
+        self._gust_timer -= OVERWORLD_SPEED_MULTIPLIER
         if self._gust_timer <= 0:
             if self._gust_active <= 0:
                 # Start a new gust
-                self._gust_active = random.randint(20, 60)
-                self._gust_timer = random.randint(180, 480)
+                self._gust_active = random.randint(30, 90)
+                self._gust_timer = random.randint(90, 280)
             else:
-                self._gust_active -= 1
+                self._gust_active -= OVERWORLD_SPEED_MULTIPLIER
 
         gust = self._gust_active > 0
-        base_rate = 0.10 if gust else 0.05
-        extra_rate = 0.06 if gust else 0.02
-        speed_mult = 1.5 if gust else 1.0
+        base_rate  = 0.22 if gust else 0.10   # more frequent wind streaks
+        extra_rate = 0.14 if gust else 0.05   # more double-strands
+        speed_mult = 1.8 if gust else 1.0
 
         if random.random() < base_rate:
             self._spawn_one_wind(camera_x, camera_y, speed_mult)
@@ -88,15 +91,20 @@ class ParticleSystem:
             self._spawn_one_wind(camera_x, camera_y, speed_mult * 0.6)
 
     def spawn_ambient_dust(self, camera_x, camera_y):
-        if random.random() < 0.05:
-            dx = camera_x + random.randint(-20, SCREEN_WIDTH + 20)
-            dy = camera_y + random.randint(-20, SCREEN_HEIGHT + 20)
+        # Denser ambient dust — drifting motes that evoke heat haze and sand
+        spawn_r = 0.14 if random.random() < 0.1 else 0.08  # occasional burst
+        if random.random() < spawn_r:
+            dx = camera_x + random.randint(-30, SCREEN_WIDTH + 30)
+            dy = camera_y + random.randint(-30, SCREEN_HEIGHT + 30)
             self.dust_ambient.append(Particle(
                 dx, dy,
-                random.uniform(-0.3, 0.3), random.uniform(-0.5, -0.05),
-                random.randint(80, 150),
-                random.choice([(220, 200, 160), (200, 182, 145), (235, 215, 170)]),
-                random.randint(1, 4), 0.985
+                random.uniform(-0.5, 0.5), random.uniform(-0.7, -0.02),
+                random.randint(90, 200),
+                random.choice([
+                    (228, 205, 162), (208, 186, 148), (242, 220, 175),
+                    (196, 176, 132), (250, 232, 190),
+                ]),
+                random.randint(1, 5), 0.984
             ))
 
     def update(self):
@@ -106,7 +114,7 @@ class ParticleSystem:
                 if p.life <= 0:
                     lst.remove(p)
         for fp in self.footprints[:]:
-            fp["life"] -= 1
+            fp["life"] -= OVERWORLD_SPEED_MULTIPLIER
             if fp["life"] <= 0:
                 self.footprints.remove(fp)
 
@@ -214,8 +222,11 @@ class OverworldState:
 
         camera_x = g.pixel_x + TILE_SIZE // 2 - SCREEN_WIDTH // 2
         camera_y = g.pixel_y + TILE_SIZE // 2 - SCREEN_HEIGHT // 2
-        self.particles.spawn_wind(camera_x, camera_y)
-        self.particles.spawn_ambient_dust(camera_x, camera_y)
+        reduced_motion = bool(getattr(g, "qol_settings", {}).get("reduced_motion", False))
+        if not reduced_motion or random.random() < 0.45:
+            self.particles.spawn_wind(camera_x, camera_y)
+        if not reduced_motion or random.random() < 0.55:
+            self.particles.spawn_ambient_dust(camera_x, camera_y)
 
         if g.is_moving:
             if g.facing == "down":
@@ -224,14 +235,15 @@ class OverworldState:
                 g.asset_mgr.current_anim = g.asset_mgr.player_anims["up_walk"]
             else:
                 g.asset_mgr.current_anim = g.asset_mgr.player_anims["side_walk"]
-            g.asset_mgr.current_anim.update(16)
+            g.asset_mgr.current_anim.update(16 * OVERWORLD_SPEED_MULTIPLIER)
 
             if random.random() < 0.25:
                 px = g.pixel_x + TILE_SIZE // 2 + random.randint(-4, 4)
                 py = g.pixel_y + TILE_SIZE - 2
                 self.particles.add_particle(px, py, (200, 180, 140), size=random.randint(2, 5), life=20, speed=0.5)
 
-            progress = (current_time - g.move_start_time) / MOVE_DURATION
+            move_duration = max(1.0, MOVE_DURATION / OVERWORLD_SPEED_MULTIPLIER)
+            progress = (current_time - g.move_start_time) / move_duration
             if progress >= 1.0:
                 g.is_moving = False
                 g.grid_x = g.target_x
@@ -324,12 +336,6 @@ class OverworldState:
             g.enter_shop()
         elif tile == TILE_SHOP_EXIT:
             g.exit_shop_interior()
-        elif tile == TILE_STOCK_EXCHANGE:
-            g.enter_stock_exchange()
-            g.grid_y += 1
-            g.pixel_y = g.grid_y * TILE_SIZE
-            g.target_y = g.grid_y
-            g.facing = "down"
         elif tile == TILE_ARENA:
             g.enter_arena()
             g.grid_y += 1
@@ -374,8 +380,6 @@ class OverworldState:
             tile = g.tile_map[ty][tx]
             if tile == TILE_SHOP_ENTRANCE:
                 g.enter_shop()
-            elif tile == TILE_STOCK_EXCHANGE:
-                g.enter_stock_exchange()
             elif tile == TILE_ARENA:
                 g.enter_arena()
 
@@ -424,7 +428,7 @@ class OverworldState:
                 return (tx, ty)
         if 0 <= tx < g.map_width and 0 <= ty < g.map_height:
             tile = g.tile_map[ty][tx]
-            if tile in (TILE_SHOP_ENTRANCE, TILE_STOCK_EXCHANGE, TILE_ARENA):
+            if tile in (TILE_SHOP_ENTRANCE, TILE_ARENA):
                 return (tx, ty)
         return None
 
@@ -434,7 +438,12 @@ class OverworldState:
         screen = g.screen
         assets = g.asset_mgr
 
-        screen.fill(COLOR_BG)
+        # Desert sky background — pale sun-bleached horizon color
+        if g.is_interior:
+            screen.fill(COLOR_BG)
+        else:
+            screen.fill((168, 148, 108))  # warm sandy haze
+            self._draw_desert_backdrop(screen)
 
         camera_x = g.pixel_x + TILE_SIZE // 2 - SCREEN_WIDTH // 2
         camera_y = g.pixel_y + TILE_SIZE // 2 - SCREEN_HEIGHT // 2
@@ -471,25 +480,55 @@ class OverworldState:
 
         self.particles.draw(screen, camera_x, camera_y)
 
+        # Heat shimmer — subtle horizontal bands that drift upward
+        if not g.is_interior:
+            _ticks = anim_ticks(OVERWORLD_SPEED_MULTIPLIER)
+            _shim = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
+            for _row in range(0, SCREEN_HEIGHT, 6):
+                _t = _row / SCREEN_HEIGHT
+                _a = int(6 + 4 * math.sin(_ticks / 900.0 + _t * 14))
+                _a = max(0, min(_a, 12))
+                pygame.draw.rect(_shim, (240, 215, 155, _a), (0, _row, SCREEN_WIDTH, 4))
+            screen.blit(_shim, (0, 0))
+
+        _npc_type_colors = {
+            "fighter":          (210,  70,  70),   # red
+            "boss":             (200,  50,  50),   # dark red
+            "mentor":           (180, 155,  60),   # amber gold
+            "merchant":         (210, 175,  65),   # gold
+            "rare_merchant":    (210, 165,  80),   # warm gold
+            "collector":        (210, 165,  80),   # warm gold
+            "shop_vendor":      (210, 165,  80),   # warm gold
+            "pack_giver":       (210, 165,  80),   # warm gold
+            "mage":             ( 80, 175, 200),   # teal/blue
+            "tournament_keeper":(180, 145,  55),   # amber
+            "duelist":          (150, 100, 200),   # purple
+            "guard":            (130, 140, 145),   # steel
+            "clerk":            (130, 140, 145),   # steel
+        }
+
+        ticks_ms = anim_ticks(OVERWORLD_SPEED_MULTIPLIER)
         for npc in g.npcs:
             nx = npc.x * TILE_SIZE - camera_x
             ny = npc.y * TILE_SIZE - camera_y
             if -TILE_SIZE < nx < SCREEN_WIDTH and -TILE_SIZE < ny < SCREEN_HEIGHT:
                 self._draw_shadow(screen, nx + 8, ny + TILE_SIZE - 6, 24, 6)
 
-                bob = math.sin(pygame.time.get_ticks() / 400.0 + hash(npc.name)) * 1.5
+                bob = math.sin(ticks_ms / 400.0 + hash(npc.name) * 0.7) * 1.8
                 sprite = assets.get(npc.sprite_name)
                 if sprite:
                     screen.blit(sprite, (nx + 4, ny + 4 + int(bob)))
                 else:
                     pygame.draw.rect(screen, (200, 100, 100), (nx + 4, ny + 4 + int(bob), 32, 32), border_radius=4)
 
-                name_surf = r.fonts.small.render(npc.name, True, (255, 255, 255))
-                label_w = name_surf.get_width() + 8
-                label_x = nx + TILE_SIZE // 2 - label_w // 2
-                label_y = ny - 16 + int(bob)
-                draw_rect_alpha(screen, (0, 0, 0, 140), (label_x, label_y, label_w, 16), border_radius=4)
-                screen.blit(name_surf, (label_x + 4, label_y + 1))
+                # Type color dot above NPC
+                dot_col = _npc_type_colors.get(npc.npc_type, (160, 140, 100))
+                dot_x = int(nx + TILE_SIZE // 2)
+                dot_y = int(ny + 2 + bob)
+                dot_surf = pygame.Surface((10, 10), pygame.SRCALPHA)
+                pygame.draw.circle(dot_surf, (*dot_col, 220), (5, 5), 5)
+                pygame.draw.circle(dot_surf, (0, 0, 0, 100), (5, 5), 5, 1)
+                screen.blit(dot_surf, (dot_x - 5, dot_y - 8))
 
         px = g.pixel_x - camera_x
         py = g.pixel_y - camera_y
@@ -508,17 +547,33 @@ class OverworldState:
             tx_pos, ty_pos = target
             dx = tx_pos * TILE_SIZE - camera_x
             dy = ty_pos * TILE_SIZE - camera_y
-            offset = math.sin(pygame.time.get_ticks() / 200) * 3
+            t_ms = anim_ticks(OVERWORLD_SPEED_MULTIPLIER)
+            offset = math.sin(t_ms / 220.0) * 3
+            pulse = (math.sin(t_ms / 280.0) + 1) * 0.5   # 0..1
+            ring_a = int(140 + pulse * 115)
             cx = int(dx + TILE_SIZE // 2)
             cy = int(dy - 12 + offset)
-            s = pygame.Surface((28, 28), pygame.SRCALPHA)
-            pygame.draw.circle(s, (255, 255, 255, 200), (14, 14), 13)
-            pygame.draw.circle(s, (0, 0, 0, 100), (14, 14), 13, 2)
-            screen.blit(s, (cx - 14, cy - 14))
-            hint = r.fonts.stat.render("!", True, (40, 40, 40))
+            # Amber pulsing ring
+            s = pygame.Surface((30, 30), pygame.SRCALPHA)
+            pygame.draw.circle(s, (210, 175, 80, ring_a), (15, 15), 14)
+            pygame.draw.circle(s, (255, 230, 130, min(255, ring_a + 30)), (15, 15), 14, 2)
+            pygame.draw.circle(s, (255, 240, 160, int(ring_a * 0.5)), (15, 15), 10)
+            screen.blit(s, (cx - 15, cy - 15))
+            hint = r.fonts.stat.render("A", True, (40, 28, 8))
             screen.blit(hint, (cx - hint.get_width() // 2, cy - hint.get_height() // 2))
 
-        r.draw_hud(g.coins)
+        r.draw_hud(g.coins, game=g)
+
+    def _draw_desert_backdrop(self, screen):
+        """Paint distant dunes behind the map tiles."""
+        t = anim_ticks(OVERWORLD_SPEED_MULTIPLIER) / 1000.0
+        # Layered dune bands with gentle parallax drift.
+        for i in range(4):
+            base_y = int(SCREEN_HEIGHT * 0.58 + i * 34)
+            drift = int(math.sin(t * (0.28 + i * 0.07) + i * 0.9) * (7 + i * 2))
+            y = base_y + drift
+            col = (188 - i * 18, 150 - i * 15, 95 - i * 12, 26 - i * 4)
+            draw_rect_alpha(screen, col, (0, y, SCREEN_WIDTH, 26))
 
     def _draw_shadow(self, screen, x, y, w, h):
         s = pygame.Surface((w, h), pygame.SRCALPHA)
@@ -557,13 +612,28 @@ class OverworldState:
         if tile == TILE_SHOP_EXIT:
             pygame.draw.rect(screen, (78, 56, 38), (draw_x, draw_y, TILE_SIZE, TILE_SIZE))
             pygame.draw.rect(screen, (200, 180, 120), (draw_x + 8, draw_y + 2, TILE_SIZE - 16, TILE_SIZE - 4), 2)
-            t = math.sin(pygame.time.get_ticks() / 300) * 0.3 + 0.7
+            t = math.sin(anim_ticks(OVERWORLD_SPEED_MULTIPLIER) / 300) * 0.3 + 0.7
             alpha = int(t * 200)
             s = pygame.Surface((TILE_SIZE, TILE_SIZE), pygame.SRCALPHA)
             pygame.draw.rect(s, (255, 220, 150, alpha), (10, 4, 20, TILE_SIZE - 8), border_radius=3)
             screen.blit(s, (draw_x, draw_y))
             txt = self.game.renderer.fonts.tiny.render("EXIT", True, (255, 230, 180))
             screen.blit(txt, (draw_x + TILE_SIZE // 2 - txt.get_width() // 2, draw_y + TILE_SIZE + 2))
+            return
+
+        if tile == TILE_WELL:
+            # Procedural desert well tile (no external asset required).
+            cx = draw_x + TILE_SIZE // 2
+            cy = draw_y + TILE_SIZE // 2
+            pygame.draw.rect(screen, (171, 142, 96), (draw_x, draw_y, TILE_SIZE, TILE_SIZE))
+            pygame.draw.circle(screen, (92, 76, 54), (cx, cy), 14)
+            pygame.draw.circle(screen, (145, 122, 88), (cx, cy), 13, 3)
+            pulse = (math.sin(anim_ticks(OVERWORLD_SPEED_MULTIPLIER) / 220.0) + 1) * 0.5
+            water_col = (50, 98 + int(35 * pulse), 126 + int(25 * pulse))
+            pygame.draw.circle(screen, water_col, (cx, cy), 9)
+            pygame.draw.circle(screen, (198, 174, 128), (cx - 5, cy - 5), 2)
+            pygame.draw.circle(screen, (198, 174, 128), (cx + 5, cy - 6), 2)
+            pygame.draw.line(screen, (108, 86, 56), (cx - 11, cy - 14), (cx + 11, cy - 14), 3)
             return
 
         if tile >= TILE_VILLAGE_START:
@@ -596,24 +666,22 @@ class OverworldState:
             sprite = assets.get("tent_ent")
             if sprite:
                 screen.blit(sprite, (draw_x, draw_y))
-            text = self.game.renderer.fonts.tiny.render("SHOP", True, (255, 215, 0))
-            screen.blit(text, (draw_x + 8, draw_y - 5))
-            return
-
-        if tile == TILE_STOCK_EXCHANGE:
-            sprite = assets.get("door_wood")
-            if sprite:
-                screen.blit(sprite, (draw_x, draw_y))
-            text = self.game.renderer.fonts.tiny.render("EXCHANGE", True, (80, 200, 255))
-            screen.blit(text, (draw_x + 2, draw_y - 5))
+            r_fnt = self.game.renderer.fonts.tiny
+            sh = r_fnt.render("Card Shop", True, (0, 0, 0))
+            tx = r_fnt.render("Card Shop", True, (238, 210, 130))
+            screen.blit(sh, (draw_x + TILE_SIZE // 2 - tx.get_width() // 2 + 1, draw_y - 8))
+            screen.blit(tx, (draw_x + TILE_SIZE // 2 - tx.get_width() // 2, draw_y - 9))
             return
 
         if tile == TILE_ARENA:
             sprite = assets.get("tent_ent")
             if sprite:
                 screen.blit(sprite, (draw_x, draw_y))
-            text = self.game.renderer.fonts.tiny.render("GLORY", True, (200, 50, 50))
-            screen.blit(text, (draw_x + 5, draw_y - 5))
+            r_fnt = self.game.renderer.fonts.tiny
+            sh = r_fnt.render("House of Glory", True, (0, 0, 0))
+            tx = r_fnt.render("House of Glory", True, (238, 210, 130))
+            screen.blit(sh, (draw_x + TILE_SIZE // 2 - tx.get_width() // 2 + 1, draw_y - 8))
+            screen.blit(tx, (draw_x + TILE_SIZE // 2 - tx.get_width() // 2, draw_y - 9))
             return
 
         if tile == TILE_CACTUS:

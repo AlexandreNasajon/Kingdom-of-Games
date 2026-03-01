@@ -53,7 +53,7 @@ class DialogueState:
 
     def update(self, inp):
         g = self.game
-        self._anim_timer += 1
+        self._anim_timer += UI_SPEED_MULTIPLIER
 
         if not self.pages:
             self._build_pages()
@@ -90,7 +90,7 @@ class DialogueState:
             self._build_pages()
 
         overlay = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
-        overlay.fill((0, 0, 0, 60))
+        overlay.fill((8, 4, 2, 85))
         screen.blit(overlay, (0, 0))
 
         box_w = SCREEN_WIDTH - 80
@@ -107,10 +107,10 @@ class DialogueState:
         for y_off in range(box_h):
             t = y_off / max(box_h - 1, 1)
             c = (
-                int(30 + t * 15),
-                int(22 + t * 10),
-                int(16 + t * 8),
-                220,
+                int(46 - t * 18),
+                int(32 - t * 14),
+                int(18 - t * 8),
+                224,
             )
             pygame.draw.line(bg, c, (0, y_off), (box_w, y_off))
         mask = pygame.Surface((box_w, box_h), pygame.SRCALPHA)
@@ -118,11 +118,11 @@ class DialogueState:
         bg.blit(mask, (0, 0), special_flags=pygame.BLEND_RGBA_MIN)
         screen.blit(bg, (box_x, box_y))
 
-        border_col = (160, 130, 70)
+        border_col = (185, 150, 72)
         pygame.draw.rect(screen, border_col, rect, 2, border_radius=10)
 
         inner_border = rect.inflate(-6, -6)
-        pygame.draw.rect(screen, (120, 100, 55, 60), inner_border, 1, border_radius=8)
+        pygame.draw.rect(screen, (140, 115, 60), inner_border, 1, border_radius=8)
 
         corner_size = 10
         corners = [
@@ -146,20 +146,20 @@ class DialogueState:
         for line in page:
             shadow_surf = r.fonts.normal.render(line, True, (0, 0, 0))
             screen.blit(shadow_surf, (text_x + 1, text_y + 1))
-            text_surf = r.fonts.normal.render(line, True, (230, 215, 180))
+            text_surf = r.fonts.normal.render(line, True, (238, 222, 188))
             screen.blit(text_surf, (text_x, text_y))
             text_y += 30
 
         total = len(self.pages)
         is_last = self.page_index >= total - 1
 
-        t = pygame.time.get_ticks() / 500.0
+        t = anim_ticks() / 500.0
         bob = math.sin(t) * 3
 
         if is_last:
-            hint = r.fonts.small.render("[A] Continue   [B] Close", True, (180, 160, 110))
+            hint = r.fonts.small.render("[A] Continue   [B] Close", True, (200, 175, 115))
         else:
-            hint = r.fonts.small.render(f"[A] Next ({self.page_index + 1}/{total})   [B] Skip", True, (180, 160, 110))
+            hint = r.fonts.small.render(f"[A] Next ({self.page_index + 1}/{total})   [B] Skip", True, (200, 175, 115))
         screen.blit(hint, (rect.right - hint.get_width() - 20, rect.bottom - 22))
 
         arrow_x = rect.right - 24

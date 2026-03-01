@@ -107,6 +107,26 @@ class Economy:
                     
         return changes
 
+    def get_pump_cost(self, card_name):
+        """Cost in coins to pump (raise) a card's price by ~15%."""
+        return max(2, int(self.get_price(card_name) * 0.20))
+
+    def get_dump_cost(self, card_name):
+        """Cost in coins to dump (lower) a card's price by ~15%."""
+        return max(2, int(self.get_price(card_name) * 0.15))
+
+    def pump_price(self, card_name):
+        """Raise a card's market price by ~15%."""
+        if card_name in self.card_prices:
+            self.card_prices[card_name] *= 1.15
+            self._record_price(card_name)
+
+    def dump_price(self, card_name):
+        """Lower a card's market price by ~15% (floor: 1g)."""
+        if card_name in self.card_prices:
+            self.card_prices[card_name] = max(1.0, self.card_prices[card_name] * 0.85)
+            self._record_price(card_name)
+
     def on_tournament_won(self, league_data, winning_deck, losing_decks):
         # Legacy wrapper if needed, or remove
         changes = self.calculate_tournament_changes(league_data, winning_deck, losing_decks)

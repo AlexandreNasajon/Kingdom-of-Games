@@ -15,6 +15,7 @@ def save_game(game_data):
         "position": {"x": game_data.grid_x, "y": game_data.grid_y},
         "quest_flags": game_data.quest_flags,
         "card_prices": game_data.economy.card_prices if game_data.economy else {},
+        "qol_settings": getattr(game_data, "qol_settings", {}),
     }
     with open("save_data.json", "w") as f:
         json.dump(data, f, indent=2)
@@ -32,6 +33,7 @@ def load_game(game_data):
         game_data.tournament_rank = data.get("tournament_rank", 0)
         game_data.current_league = data.get("current_league", "Bronze")
         game_data.quest_flags = data.get("quest_flags", {})
+        game_data.qol_settings = data.get("qol_settings", getattr(game_data, "qol_settings", {}))
 
         from systems.economy import Economy
         game_data.economy = Economy()

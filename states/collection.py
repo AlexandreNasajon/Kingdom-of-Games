@@ -1,7 +1,14 @@
 import pygame
+import math
 from collections import Counter
 from core.constants import *
 from core.renderer import draw_rect_alpha, draw_gradient_rect
+from cards import Rarity
+
+_RARITY_ORDER = {Rarity.EPIC: 0, Rarity.RARE: 1, Rarity.COMMON: 2}
+
+def _card_sort_key(c):
+    return (_RARITY_ORDER.get(c.rarity, 9), c.cost, c.name)
 
 
 class CollectionState:
@@ -10,9 +17,11 @@ class CollectionState:
         self.scroll = 0
         self.cursor = 0
         self.zoom_mode = False
+        self._anim_timer = 0
 
     def update(self, inp):
         g = self.game
+        self._anim_timer += UI_SPEED_MULTIPLIER
 
         # Zoom mode: browse left/right, close with B
         if self.zoom_mode:
@@ -57,47 +66,76 @@ class CollectionState:
                     self.scroll = row - visible_rows + 1
                 pygame.time.wait(150)
 
+    def _draw_desert_bg(self, screen):
+        """Rich desert-sand background with subtle dune-wave texture."""
+        draw_gradient_rect(screen, (0, 0, SCREEN_WIDTH, SCREEN_HEIGHT),
+                           (52, 38, 18), (22, 15, 6))
+        t = self._anim_timer / 120.0
+        for i in range(5):
+            wave_y = int(SCREEN_HEIGHT * 0.55 + i * 22 + math.sin(t * 0.4 + i * 1.1) * 5)
+            alpha = 12 - i * 2
+            s = pygame.Surface((SCREEN_WIDTH, 18), pygame.SRCALPHA)
+            s.fill((180, 140, 70, alpha))
+            screen.blit(s, (0, wave_y))
+
     def draw(self):
         g = self.game
         r = g.renderer
         screen = g.screen
+        t = self._anim_timer / 60.0
 
-        # Deep fantasy gradient background
-        draw_gradient_rect(screen, (0, 0, SCREEN_WIDTH, SCREEN_HEIGHT), (15, 10, 28), (8, 12, 24))
+        self._draw_desert_bg(screen)
 
-        # Header with warm-to-deep gradient
-        header_rect = pygame.Rect(0, 0, SCREEN_WIDTH, 62)
-        draw_gradient_rect(screen, header_rect, (38, 28, 58), (18, 12, 35))
+        # ── Header bar ─────────────────────────────────────────────
+        header_h = 66
+        draw_gradient_rect(screen, pygame.Rect(0, 0, SCREEN_WIDTH, header_h),
+                           (68, 48, 22), (40, 28, 10))
+        pygame.draw.line(screen, (180, 145, 70), (0, header_h - 1), (SCREEN_WIDTH, header_h - 1), 2)
+        # Animated dune-dot separator
+        for gi in range(11):
+            gx = int(SCREEN_WIDTH * (gi + 0.5) / 11)
+            pulse = (math.sin(t * 0.9 + gi * 0.6) + 1) * 0.5
+            gc = int(140 + pulse * 60)
+            pygame.draw.circle(screen, (gc, int(gc * 0.75), 40), (gx, header_h - 1), 3)
 
-        # Gold separator line beneath header
-        sep_y = header_rect.bottom - 1
-        pygame.draw.line(screen, (130, 105, 52), (0, sep_y), (SCREEN_WIDTH, sep_y), 2)
+        title = r.fonts.title.render("COLLECTION", True, (235, 210, 145))
+        title_shadow = r.fonts.title.render("COLLECTION", True, (0, 0, 0))
+        screen.blit(title_shadow, (32, 14))
+        screen.blit(title, (30, 12))
 
-        # Decorative gem dots along the separator
-        for gi in range(7):
-            gx = int(SCREEN_WIDTH * (gi + 1) / 8)
-            pygame.draw.circle(screen, (150, 120, 60), (gx, sep_y), 3)
-            pygame.draw.circle(screen, (200, 175, 100), (gx - 1, sep_y - 1), 1)
+        # Rarity breakdown — top-right
+        inv = g.inventory
+        epics   = sum(1 for c in inv if c.rarity == Rarity.EPIC)
+        rares   = sum(1 for c in inv if c.rarity == Rarity.RARE)
+        commons = sum(1 for c in inv if c.rarity == Rarity.COMMON)
+        stats_x = SCREEN_WIDTH - 260
+        stats_y = 14
+        screen.blit(r.fonts.tiny.render(f"Total: {len(inv)}", True, (200, 185, 145)), (stats_x, stats_y))
+        screen.blit(r.fonts.tiny.render(f"  {epics} Epic", True, COLOR_EPIC),   (stats_x, stats_y + 13))
+        screen.blit(r.fonts.tiny.render(f"  {rares} Rare", True, COLOR_RARE),   (stats_x + 80, stats_y + 13))
+        screen.blit(r.fonts.tiny.render(f"  {commons} Common", True, COLOR_COMMON), (stats_x + 155, stats_y + 13))
 
-        title = r.fonts.title.render("COLLECTION", True, (235, 218, 175))
-        screen.blit(title, (30, 10))
-        count_text = r.fonts.small.render(f"Total Cards: {len(g.inventory)}", True, COLOR_TEXT_DIM)
-        screen.blit(count_text, (SCREEN_WIDTH - 200, 28))
-
+        # ── Card grid ──────────────────────────────────────────────
         cols = 5
         rows = 3
         card_w, card_h = CARD_WIDTH, CARD_HEIGHT
-        gap_x, gap_y = 20, 20
+        gap_x, gap_y = 20, 16
         start_index = self.scroll * cols
         grid_w = cols * card_w + (cols - 1) * gap_x
         start_x = (SCREEN_WIDTH - grid_w) // 2
-        start_y = 100
+        start_y = header_h + 16
+
+        # Faint grid zone backdrop
+        grid_rect = pygame.Rect(start_x - 10, start_y - 8,
+                                grid_w + 20, rows * (card_h + gap_y) + 4)
+        draw_rect_alpha(screen, (0, 0, 0, 55), grid_rect, border_radius=8)
+        pygame.draw.rect(screen, (140, 110, 50, 80), grid_rect, 1, border_radius=8)
 
         for i in range(cols * rows):
             idx = start_index + i
-            if idx >= len(g.inventory):
+            if idx >= len(inv):
                 break
-            card = g.inventory[idx]
+            card = inv[idx]
             col = i % cols
             row = i // cols
             x = start_x + col * (card_w + gap_x)
@@ -106,35 +144,76 @@ class CollectionState:
             if idx == self.cursor:
                 r.draw_selection_aura(x, y, card_w, card_h)
 
-        if not g.inventory:
-            empty_msg = r.fonts.normal.render("No cards yet! Visit the Bazaar shop to get starter packs.", True, (180, 160, 120))
-            screen.blit(empty_msg, (SCREEN_WIDTH // 2 - empty_msg.get_width() // 2, SCREEN_HEIGHT // 2 - 12))
+        if not inv:
+            draw_rect_alpha(screen, (0, 0, 0, 100),
+                            (SCREEN_WIDTH // 2 - 230, SCREEN_HEIGHT // 2 - 24, 460, 48),
+                            border_radius=8)
+            empty_msg = r.fonts.normal.render(
+                "No cards yet! Visit the Bazaar to open packs.", True, (210, 185, 130))
+            screen.blit(empty_msg, (SCREEN_WIDTH // 2 - empty_msg.get_width() // 2, SCREEN_HEIGHT // 2 - 10))
 
-        total_rows = (len(g.inventory) + cols - 1) // cols
+        # ── Selected card info strip ────────────────────────────────
+        if inv and self.cursor < len(inv) and not self.zoom_mode:
+            sel = inv[self.cursor]
+            info_y = start_y + rows * (card_h + gap_y) + 6
+            info_rect = pygame.Rect(start_x - 10, info_y, grid_w + 20, 38)
+            draw_rect_alpha(screen, (30, 20, 8, 190), info_rect, border_radius=6)
+            pygame.draw.rect(screen, (140, 110, 50), info_rect, 1, border_radius=6)
+            rar_col = COLOR_EPIC if sel.rarity == Rarity.EPIC else (COLOR_RARE if sel.rarity == Rarity.RARE else COLOR_COMMON)
+            name_s = r.fonts.stat.render(sel.name, True, rar_col)
+            screen.blit(name_s, (info_rect.x + 10, info_y + 4))
+            cost_s = r.fonts.tiny.render(f"Cost {sel.cost}  |  {sel.card_type.name.title()}", True, (200, 175, 130))
+            screen.blit(cost_s, (info_rect.x + 10, info_y + 22))
+            if sel.effects:
+                eff_text = sel.effects[0].description[:58] if sel.effects[0].description else ""
+                eff_s = r.fonts.tiny.render(eff_text, True, (160, 145, 115))
+                screen.blit(eff_s, (info_rect.x + grid_w // 2, info_y + 4))
+
+        # ── Scroll indicator ───────────────────────────────────────
+        total_rows = (len(inv) + cols - 1) // cols
         if total_rows > rows:
-            scroll_info = f"Row {self.scroll + 1}/{max(1, total_rows - rows + 1)}"
-            scroll_txt = r.fonts.small.render(scroll_info, True, COLOR_TEXT_DIM)
-            screen.blit(scroll_txt, (SCREEN_WIDTH - 150, SCREEN_HEIGHT - 30))
+            max_scroll = max(1, total_rows - rows)
+            bar_h = 80
+            bar_x = SCREEN_WIDTH - 14
+            bar_y = start_y + 10
+            draw_rect_alpha(screen, (60, 45, 20, 120), (bar_x, bar_y, 6, bar_h), border_radius=3)
+            knob_h = max(12, bar_h // max(total_rows, 1))
+            knob_y = bar_y + int((self.scroll / max_scroll) * (bar_h - knob_h))
+            draw_rect_alpha(screen, (200, 170, 80, 200), (bar_x, knob_y, 6, knob_h), border_radius=3)
 
-        hint = r.fonts.tiny.render("A: Zoom   B: Back   (Manage your deck in the Decks menu)", True, COLOR_TEXT_DIM)
-        screen.blit(hint, (SCREEN_WIDTH // 2 - hint.get_width() // 2, SCREEN_HEIGHT - 18))
+        # ── Footer hint ────────────────────────────────────────────
+        hint_str = "↑↓←→ Navigate   [A] Zoom   [B] Back   (Edit decks in the Decks menu)"
+        hint = r.fonts.tiny.render(hint_str, True, (160, 140, 100))
+        draw_rect_alpha(screen, (0, 0, 0, 100),
+                        (SCREEN_WIDTH // 2 - hint.get_width() // 2 - 8, SCREEN_HEIGHT - 18,
+                         hint.get_width() + 16, 14), border_radius=4)
+        screen.blit(hint, (SCREEN_WIDTH // 2 - hint.get_width() // 2, SCREEN_HEIGHT - 16))
 
-        # Zoom overlay — drawn on top of everything
-        if self.zoom_mode and g.inventory:
-            card = g.inventory[self.cursor]
+        # ── Zoom overlay ───────────────────────────────────────────
+        if self.zoom_mode and inv:
+            card = inv[self.cursor]
             overlay = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
-            overlay.fill((0, 0, 0, 200))
+            overlay.fill((10, 6, 2, 215))
             screen.blit(overlay, (0, 0))
             cw, ch = CARD_WIDTH * 2, CARD_HEIGHT * 2
             cx = SCREEN_WIDTH // 2 - cw // 2
-            cy = SCREEN_HEIGHT // 2 - ch // 2 - 20
+            cy = SCREEN_HEIGHT // 2 - ch // 2 - 24
             r.draw_card(card, cx, cy, cw, ch, show_rarity=True)
-            browse_hint = r.fonts.small.render("◄ ► Browse   [B] Close", True, (200, 180, 140))
+
+            # Rarity badge below card
+            rar_col = COLOR_EPIC if card.rarity == Rarity.EPIC else (COLOR_RARE if card.rarity == Rarity.RARE else COLOR_COMMON)
+            rar_s = r.fonts.stat.render(card.rarity.name.title(), True, rar_col)
+            rar_x = cx + cw // 2 - rar_s.get_width() // 2
+            rar_y = cy + ch + 6
+            draw_rect_alpha(screen, (0, 0, 0, 160), (rar_x - 8, rar_y - 2, rar_s.get_width() + 16, rar_s.get_height() + 4), border_radius=5)
+            screen.blit(rar_s, (rar_x, rar_y))
+
+            browse_hint = r.fonts.small.render("◄ ► Browse   [B] Close", True, (215, 195, 150))
             bh_x = SCREEN_WIDTH // 2 - browse_hint.get_width() // 2
-            bh_y = cy + ch + 18
+            bh_y = rar_y + rar_s.get_height() + 8
             draw_rect_alpha(screen, (0, 0, 0, 160),
-                (bh_x - 12, bh_y - 4, browse_hint.get_width() + 24, browse_hint.get_height() + 8),
-                border_radius=5)
+                (bh_x - 14, bh_y - 4, browse_hint.get_width() + 28, browse_hint.get_height() + 8),
+                border_radius=6)
             screen.blit(browse_hint, (bh_x, bh_y))
 
 
@@ -175,26 +254,83 @@ class DeckSelectState:
         r = g.renderer
         screen = g.screen
 
-        screen.fill(COLOR_BG)
-        title = r.fonts.title.render("DECK SELECTION", True, COLOR_TEXT)
-        screen.blit(title, (50, 30))
+        # Desert background
+        draw_gradient_rect(screen, (0, 0, SCREEN_WIDTH, SCREEN_HEIGHT), (48, 34, 14), (20, 13, 5))
 
-        start_y = 100
-        for i, deck in enumerate(g.decks):
-            color = COLOR_HIGHLIGHT if i == self.index else COLOR_TEXT
-            if i == self.index:
-                r.draw_selection_aura(70, start_y + i * 40 - 5, 400, 30)
-            text = r.fonts.normal.render(f"{deck.name} ({deck.count} cards)", True, color)
-            screen.blit(text, (80, start_y + i * 40))
-            if i == g.active_deck_index:
-                pygame.draw.circle(screen, (0, 255, 0), (60, start_y + i * 40 + 12), 5)
+        # Header bar
+        header_h = 62
+        draw_gradient_rect(screen, pygame.Rect(0, 0, SCREEN_WIDTH, header_h), (68, 48, 22), (40, 28, 10))
+        pygame.draw.line(screen, (180, 145, 70), (0, header_h - 1), (SCREEN_WIDTH, header_h - 1), 2)
+        # Animated gem dots on separator (use anim_timer via game if available)
+        _t = anim_ticks() / 1000.0
+        for gi in range(11):
+            gx = int(SCREEN_WIDTH * (gi + 0.5) / 11)
+            pulse = (math.sin(_t * 0.9 + gi * 0.6) + 1) * 0.5
+            gc = int(140 + pulse * 60)
+            pygame.draw.circle(screen, (gc, int(gc * 0.75), 40), (gx, header_h - 1), 3)
 
-        color = COLOR_HIGHLIGHT if self.index == len(g.decks) else COLOR_TEXT
-        text = r.fonts.normal.render("+ New Deck", True, color)
-        screen.blit(text, (80, start_y + len(g.decks) * 40))
+        title_sh = r.fonts.title.render("DECK SELECTION", True, (0, 0, 0))
+        title = r.fonts.title.render("DECK SELECTION", True, (235, 210, 145))
+        screen.blit(title_sh, (31, 14))
+        screen.blit(title, (30, 12))
 
-        help_text = r.fonts.small.render("Enter: Edit   Esc: Back", True, COLOR_TEXT_DIM)
-        screen.blit(help_text, (50, SCREEN_HEIGHT - 40))
+        hint_top = r.fonts.tiny.render("[A] Edit   [B] Back", True, (160, 135, 80))
+        screen.blit(hint_top, (SCREEN_WIDTH - hint_top.get_width() - 16, 22))
+
+        # Content area
+        panel_w = 480
+        panel_x = (SCREEN_WIDTH - panel_w) // 2
+        panel_y = header_h + 14
+
+        start_y = panel_y
+        item_h = 54
+        all_items = list(g.decks) + ["__new__"]
+
+        for i, deck in enumerate(all_items):
+            oy = start_y + i * (item_h + 8)
+            is_sel = (i == self.index)
+            is_new = (deck == "__new__")
+
+            btn_rect = pygame.Rect(panel_x, oy, panel_w, item_h)
+
+            if is_sel:
+                draw_gradient_rect(screen, btn_rect, (70, 52, 24), (46, 32, 14))
+                pygame.draw.rect(screen, (212, 178, 82), btn_rect, 2, border_radius=8)
+                # Selection arrow
+                ax = btn_rect.x + 12
+                ay = btn_rect.centery
+                pygame.draw.polygon(screen, (218, 185, 82),
+                                    [(ax, ay - 6), (ax + 8, ay), (ax, ay + 6)])
+            else:
+                draw_rect_alpha(screen, (32, 22, 10, 170), btn_rect, border_radius=8)
+                pygame.draw.rect(screen, (90, 72, 38), btn_rect, 1, border_radius=8)
+
+            if is_new:
+                plus_col = (200, 225, 145) if is_sel else (155, 175, 100)
+                plus_txt = r.fonts.normal.render("+ Create New Deck", True, plus_col)
+                screen.blit(plus_txt, (btn_rect.x + 36, oy + 14))
+            else:
+                name_col = (252, 228, 148) if is_sel else (215, 195, 155)
+                name_surf = r.fonts.normal.render(deck.name, True, name_col)
+                screen.blit(name_surf, (btn_rect.x + 36, oy + 8))
+
+                # Card count with color coding
+                deck_color = (100, 220, 120) if deck.count >= 20 else (220, 185, 60) if deck.count >= 10 else (220, 80, 80)
+                cnt_surf = r.fonts.small.render(f"{deck.count} / 60 cards", True, deck_color)
+                screen.blit(cnt_surf, (btn_rect.x + 36, oy + 30))
+
+                # Active deck dot (green orb)
+                if i == g.active_deck_index:
+                    pygame.draw.circle(screen, (80, 220, 100), (btn_rect.x + 18, btn_rect.centery), 6)
+                    pygame.draw.circle(screen, (140, 255, 140), (btn_rect.x + 18, btn_rect.centery), 6, 1)
+                else:
+                    pygame.draw.circle(screen, (60, 48, 28), (btn_rect.x + 18, btn_rect.centery), 5)
+                    pygame.draw.circle(screen, (90, 72, 40), (btn_rect.x + 18, btn_rect.centery), 5, 1)
+
+        hint = r.fonts.tiny.render("↑↓ Navigate   [A] Edit / Select   [B] Back to Menu", True, (150, 128, 78))
+        draw_rect_alpha(screen, (0, 0, 0, 110),
+                        (SCREEN_WIDTH // 2 - 160, SCREEN_HEIGHT - 18, 320, 14), border_radius=4)
+        screen.blit(hint, (SCREEN_WIDTH // 2 - hint.get_width() // 2, SCREEN_HEIGHT - 16))
 
 
 class DeckEditState:
@@ -208,11 +344,11 @@ class DeckEditState:
         self.zoom_mode = False
 
     def _get_pool(self):
-        return sorted(list({c.name: c for c in self.game.inventory}.values()), key=lambda c: c.name)
+        return sorted(list({c.name: c for c in self.game.inventory}.values()), key=_card_sort_key)
 
     def _get_deck_cards(self):
         deck = self.game.current_editing_deck
-        return sorted(deck.cards, key=lambda c: c.name) if deck else []
+        return sorted(deck.cards, key=_card_sort_key) if deck else []
 
     def _sync_scroll(self, cursor, scroll, visible_rows, cols):
         row = cursor // cols
@@ -328,15 +464,23 @@ class DeckEditState:
         screen = g.screen
         deck = g.current_editing_deck
 
-        screen.fill(COLOR_BG)
+        # Desert background
+        draw_gradient_rect(screen, (0, 0, SCREEN_WIDTH, SCREEN_HEIGHT), (48, 34, 14), (20, 13, 5))
+
+        # Header bar
+        header_h = 42
+        draw_gradient_rect(screen, pygame.Rect(0, 0, SCREEN_WIDTH, header_h), (68, 48, 22), (40, 28, 10))
+        pygame.draw.line(screen, (175, 142, 62), (0, header_h - 1), (SCREEN_WIDTH, header_h - 1), 1)
 
         deck_name = deck.name if deck else "Deck"
-        title = r.fonts.title.render(f"EDITING: {deck_name}", True, COLOR_TEXT)
-        screen.blit(title, (20, 8))
+        title_sh = r.fonts.title.render(f"EDITING: {deck_name}", True, (0, 0, 0))
+        title = r.fonts.title.render(f"EDITING: {deck_name}", True, (235, 210, 145))
+        screen.blit(title_sh, (21, 6))
+        screen.blit(title, (20, 4))
         deck_count = deck.count if deck else 0
         deck_color = (100, 220, 100) if deck_count >= 20 else (220, 180, 60) if deck_count >= 10 else (220, 80, 80)
-        cnt = r.fonts.small.render(f"Cards: {deck_count}/60  (min 20)", True, deck_color)
-        screen.blit(cnt, (SCREEN_WIDTH - 180, 16))
+        cnt = r.fonts.small.render(f"{deck_count}/60  (min 20)", True, deck_color)
+        screen.blit(cnt, (SCREEN_WIDTH - 145, 12))
 
         pool = self._get_pool()
         deck_cards = self._get_deck_cards()
@@ -351,16 +495,16 @@ class DeckEditState:
         left_rect = pygame.Rect(margin, top_y, panel_w, panel_h)
         right_rect = pygame.Rect(margin * 2 + panel_w, top_y, panel_w, panel_h)
 
-        draw_rect_alpha(screen, (25, 35, 50, 120), left_rect, border_radius=6)
-        draw_rect_alpha(screen, (50, 35, 25, 120), right_rect, border_radius=6)
+        draw_rect_alpha(screen, (52, 36, 16, 165), left_rect, border_radius=6)
+        draw_rect_alpha(screen, (38, 26, 10, 165), right_rect, border_radius=6)
         active_rect = left_rect if self.mode == "pool" else right_rect
         inactive_rect = right_rect if self.mode == "pool" else left_rect
-        pygame.draw.rect(screen, COLOR_HIGHLIGHT, active_rect, 2, border_radius=6)
-        pygame.draw.rect(screen, (60, 50, 40), inactive_rect, 1, border_radius=6)
+        pygame.draw.rect(screen, (210, 175, 80), active_rect, 2, border_radius=6)
+        pygame.draw.rect(screen, (88, 70, 38), inactive_rect, 1, border_radius=6)
 
-        lbl_l = r.fonts.small.render("Collection [LB]", True, (100, 180, 255) if self.mode == "pool" else COLOR_TEXT_DIM)
+        lbl_l = r.fonts.small.render("◆ Collection  [LB]", True, (225, 195, 105) if self.mode == "pool" else (138, 115, 70))
         screen.blit(lbl_l, (left_rect.x + 6, left_rect.y + 2))
-        lbl_r = r.fonts.small.render("Deck [RB]", True, (255, 140, 100) if self.mode == "deck" else COLOR_TEXT_DIM)
+        lbl_r = r.fonts.small.render("⚔ Deck  [RB]", True, (255, 210, 110) if self.mode == "deck" else (138, 115, 70))
         screen.blit(lbl_r, (right_rect.x + 6, right_rect.y + 2))
 
         cols = 3
@@ -383,16 +527,17 @@ class DeckEditState:
             selected = deck_cards[self.deck_cursor]
         if selected:
             info_y = SCREEN_HEIGHT - 36
-            info = f"{selected.name}  |  {selected.card_type.name}  |  Cost: {selected.cost}"
+            info = f"{selected.name}  ·  {selected.card_type.name}  ·  Cost {selected.cost}"
             if selected.card_type.name == "UNIT":
-                info += f"  ATK:{selected.base_attack} DEF:{selected.base_defense}"
-            surf = r.fonts.small.render(info, True, COLOR_TEXT)
-            draw_rect_alpha(screen, (0, 0, 0, 180),
+                info += f"  ·  ATK {selected.base_attack}  DEF {selected.base_defense}"
+            surf = r.fonts.small.render(info, True, (228, 208, 165))
+            draw_rect_alpha(screen, (20, 13, 5, 210),
                             (4, info_y - 2, SCREEN_WIDTH - 8, 22), border_radius=4)
+            pygame.draw.rect(screen, (110, 88, 42), (4, info_y - 2, SCREEN_WIDTH - 8, 22), 1, border_radius=4)
             screen.blit(surf, (10, info_y))
 
         if not self.zoom_mode:
-            hint = r.fonts.tiny.render("A: Zoom   B: Back   LB/RB: Switch panel", True, COLOR_TEXT_DIM)
+            hint = r.fonts.tiny.render("A: Zoom Card   B: Back   LB/RB: Switch Panel", True, (148, 125, 78))
             screen.blit(hint, (SCREEN_WIDTH // 2 - hint.get_width() // 2, SCREEN_HEIGHT - 16))
 
         # ── Zoom overlay ──────────────────────────────────────────────────
@@ -435,10 +580,10 @@ class DeckEditState:
             info_w = SCREEN_WIDTH - info_x - 16
             info_y = card_y
 
-            # Panel background
-            draw_rect_alpha(screen, (20, 18, 30, 220),
+            # Panel background — warm dark desert
+            draw_rect_alpha(screen, (24, 16, 8, 225),
                 pygame.Rect(info_x - 6, info_y, info_w + 12, ch), border_radius=8)
-            pygame.draw.rect(screen, (90, 75, 50),
+            pygame.draw.rect(screen, (130, 105, 52),
                 pygame.Rect(info_x - 6, info_y, info_w + 12, ch), 1, border_radius=8)
 
             iy = info_y + 12
@@ -473,7 +618,7 @@ class DeckEditState:
                 iy += kw_surf.get_height() + 8
 
             # Separator
-            pygame.draw.line(screen, (80, 68, 48), (info_x, iy), (info_x + info_w, iy))
+            pygame.draw.line(screen, (120, 95, 48), (info_x, iy), (info_x + info_w, iy))
             iy += 8
 
             # Effect text — word-wrap to panel width
@@ -492,13 +637,13 @@ class DeckEditState:
                 if line:
                     lines.append(" ".join(line))
                 for ln in lines[:5]:  # cap at 5 lines
-                    eff_surf = r.fonts.small.render(ln, True, (210, 200, 170))
+                    eff_surf = r.fonts.small.render(ln, True, (225, 212, 178))
                     screen.blit(eff_surf, (info_x, iy))
                     iy += eff_surf.get_height() + 2
                 iy += 6
 
             # Separator
-            pygame.draw.line(screen, (80, 68, 48), (info_x, iy), (info_x + info_w, iy))
+            pygame.draw.line(screen, (120, 95, 48), (info_x, iy), (info_x + info_w, iy))
             iy += 10
 
             # Owned / in-deck count

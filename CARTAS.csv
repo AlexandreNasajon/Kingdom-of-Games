@@ -48,13 +48,13 @@ Dead Walkers,1,unit,zombie,6,2,,"Passive - Cannot defend.",common,false
 Special Tactics Unit,2,unit,rogue,7,4,"tenacity, dash","Attack - Draw 2 then choose and discard 2.",common,false
 Close-Combat Expert,2,unit,rogue,4,4,tenacity,"Attack - Put 4 power counters on this unit.",common,false
 Giant Rat,2,unit,rat,6,6,,"Attack - Opponent chooses and discards 1 then loses 3 life.",common,false
-Flower Pollinator,2,unit,plant,0,7,,"Death - Make two 0/1 plant tokens, then gain 7 life.",common,false
-Pollen Defender,2,unit,plant,0,6,,"Defend - Make a 0/1 plant token, then gain 3 life.",common,false
+Flower Pollinator,2,unit,plant,0,7,,"Death - Make two 0/2 plant tokens, then gain 7 life.",common,false
+Pollen Defender,2,unit,plant,0,6,,"Defend - Make a 0/2 plant token, then gain 3 life.",common,false
 Persistent Golem,2,unit,golem,7,7,tenacity,Death - Add this card to hand.,common,false
 Dark Chrysalis,2,unit,bug,0,10,,"Rush - Sacrifice Dark Caterpillar to deploy this unit. If you do, draw 1 card.",common,false
-Giant Spider,2,unit,bug,8,8,,Attack/Defend - Make a 4/4 bug token.,common,false
+Giant Spider,2,unit,bug,8,8,,Attack/Defend - Make a 2/2 bug token.,common,false
 Experimental Failure,2,unit,berserker,12,8,"dash, overrun","Enter - Choose and discard 2 cards, then you lose 2 life.",common,false
-Curious Entomologist,2,unit,mage,4,9,,Harvest - Make a 1/1 bug token.,common,false
+Curious Entomologist,2,unit,mage,4,9,,Harvest - Make two 2/2 bug tokens and you lose 2 life.,common,false
 Arcane Archeologist,2,unit,mage,5,8,,Enter - Choose support from your graveyard and add it to your hand.,common,false
 Skilled Pyromancer,2,unit,mage,3,9,,Enter/Ability - Deal 3 damage.,common,false
 Lonely Trader,2,unit,merchant,5,8,trade,Enter/Ability - Discard up to 3 cards to gain that many coins.,common,false
@@ -69,18 +69,53 @@ Honorable Sargeant,2,unit,soldier,7,7,tenacity,Attack - Put 2 power counters on 
 Heavy-Arms Officer,2,unit,soldier,10,5,dash,Attack - Each player loses 5 life.,common,false
 Volatile Revenant,2,unit,zombie,13,0,overrun,Death - Each player loses 3 life.,common,false
 Quick Thief,3,unit,rogue,10,7,dash,Attack - Draw 3 cards then choose and discard 2.,common,false
-White Rose Guardian,3,unit,plant,0,18,trade,Harvest - Gain 6 life.,common,false
-Black Rose Guardian,3,unit,plant,0,17,trade,Harvest - Your opponent loses 4 life.,common,false
+White Rose Guardian,3,unit,plant,0,12,trade,Harvest - Gain 6 life.,common,false
+Black Rose Guardian,3,unit,plant,0,14,trade,Harvest - Your opponent loses 4 life.,common,false
 Silver Golem,3,unit,golem,9,9,,Death - Gain 3 coins.,common,false
 Greedy Thief,4,unit,rogue,11,9,tenacity,Attack - Gain 2 coins.,common,false
 Sneaky Thief,4,unit,rogue,11,9,tenacity,Attack - Draw 2 cards.,common,false
-Grove Mother,6,unit,plant,0,16,,"Enter/Ability - Put 4 power counters on each other ally, then gain 1 life per power counter on all allies.",common,false
+Grove Mother,6,unit,plant,0,18,,"Enter/Ability - Put 4 power counters on each other ally, then gain 1 life per power counter on all allies.",common,false
 Undying Colossus,6,unit,golem,12,12,overrun,Death - Add this card to hand then gain 6 life.,common,false
 Swarm Matriarch,6,unit,bug,14,12,"fly, overrun",Attack - Opponent chooses and discards 2 cards.,common,false
-Bloodthirsty Ravager,6,unit,berserker,17,11,"dash, overrun",Attack - Sacrifice an ally.,common,false
+Bloodthirsty Ravager,6,unit,berserker,17,11,"dash, overrun",Attack - Sacrifice another ally.,common,false
 Grand Sorcerer,6,unit,mage,7,14,,Enter/Ability - Deal 7 damage.,common,false
 Rampaging Wurm,6,unit,wurm,14,14,overrun,Attack - Deal 4 damage to each other unit.,common,false
 Seraphic Healer,6,unit,angel,12,14,fly,Enter - Gain 14 life.,common,false
 Master Merchant,6,unit,merchant,5,12,trade,"Enter/Ability - Choose and discard a card, then draw 2 cards and gain 2 coins.",common,false
 Infernal Overlord,6,unit,demon,13,13,"fly, dash, overrun, tenacity",Enter - Sacrifice a unit then you lose 6 life.,common,false
 Alpha Predator,6,unit,beast,15,12,overrun,Attack - Each other ally gains overrun this turn.,common,false
+Arrow,0,support,null,0,0,,"Enter - Deal 2 damage.",common,false
+Scatter,0,support,null,0,0,,"Enter - Deal 1 damage to each enemy.",common,false
+Grow,0,support,null,0,0,,"Enter - Put 3 power counters on an ally.",common,false
+Obsession,0,support,null,0,0,,"Enter - Draw 1 card and you lose 4 life.",common,false
+Luck,0,support,null,0,0,,"Enter - Gain 1 coin.",common,false
+Work,0,support,null,0,0,,"Enter - Discard 2 cards to gain 2 coins.",common,false
+Flesh Offering,0,support,null,0,0,,"Enter - Sacrifice a unit to gain 2 coins.",common,false
+Cycle,0,support,null,0,0,,"Enter - Draw 1 card, then discard 1 card.",common,false
+Deep Dig,1,support,null,0,0,,"Enter - Draw 2 cards, then discard 1 card.",common,false
+Reclaim,1,support,null,0,0,,"Enter - Add a unit from your graveyard to hand.",common,false
+Bolt,1,support,null,0,0,,"Enter - Deal 4 damage.",common,false
+Probe,1,support,null,0,0,,"Enter - Deal 1 damage, then draw 1 card.",common,false
+Empower,1,support,null,0,0,,"Enter - Put a power counter on an ally, then draw 1 card.",common,false
+Wrath,1,support,null,0,0,,"Enter - Deal 3 damage to each unit.",common,false
+Study,2,support,null,0,0,,"Enter - Draw 2 cards.",common,false
+Windfall,2,support,null,0,0,,"Enter - Gain 4 coins.",common,false
+Rally,2,support,null,0,0,,"Enter - Put 4 power counters on each ally.",common,false
+Execute,2,support,null,0,0,,"Enter - Destroy an enemy.",common,false
+Piercing Shot,2,support,null,0,0,,"Enter - Deal 4 damage, then draw 1 card.",common,false
+Arise,2,support,null,0,0,,"Enter - Deploy a unit from your graveyard.",common,false
+Conscript,3,support,null,0,0,,"Enter - Your opponent sacrifices 2 units.",common,false
+Ruin,3,support,null,0,0,,"Enter - Your opponent discards 2 cards.",common,false
+Ascent,3,support,null,0,0,,"Enter - Put 3 power counters on each ally and they gain fly until end of turn.",common,false
+Plague,3,support,null,0,0,,"Enter - Put 5 weak counters on each enemy.",common,false
+Torrent,3,support,null,0,0,,"Enter - Draw 4 cards, then discard 2 cards.",common,false
+Verdict,4,support,null,0,0,,"Enter - Destroy an enemy, then draw 1 card.",common,false
+Twin Strike,4,support,null,0,0,,"Enter - Deal 8 damage to up to 2 enemies.",common,false
+Stampede,4,support,null,0,0,,"Enter - Put 7 power counters on each ally and they gain overrun until end of turn.",common,false
+Desert Wind,4,support,null,0,0,,"Enter - Discard your hand, then draw 7 cards.",common,false
+Risen Sands,5,support,null,0,0,,"Enter - Deploy up to 2 units with cost 4 or less from your graveyard.",common,false
+Rich People's Luck,5,support,null,0,0,,"Enter - Gain 7 coins.",common,false
+Triple Judgment,5,support,null,0,0,,"Enter - Destroy up to 3 enemies.",common,false
+Siphon Life,6,support,null,0,0,,"Enter - Draw 2 cards and gain 6 life, then your opponent discards 2 cards and loses 6 life.",common,false
+Desert Scourge,6,support,null,0,0,,"Enter - Deal 6 damage to each enemy, then draw 1 card for each enemy destroyed this way.",common,false
+Twin Deployment,6,support,null,0,0,,"Enter - Deploy a unit from your hand, then deploy a unit from your graveyard.",common,false

@@ -18,28 +18,30 @@ OPP_NAMES = [
 
 COLOR_BOARD_BG = (18, 12, 8)
 COLOR_BOARD_TOP = (35, 20, 15)
-COLOR_BOARD_BOT = (15, 25, 35)
+COLOR_BOARD_BOT = (28, 18, 8)
 COLOR_FIELD_LINE = (80, 60, 40)
 COLOR_LP_GREEN = (80, 200, 80)
 COLOR_LP_RED = (200, 80, 80)
-COLOR_PHASE_DIM = (60, 60, 70)
-COLOR_POPUP_BG = (20, 16, 12, 230)
+COLOR_PHASE_DIM = (55, 42, 22)
+COLOR_POPUP_BG = (42, 28, 12, 235)
 
 EVENT_ANIM_COLORS = {
     "combat":    (220,  60,  60),
     "deploy":    (100, 200, 100),
-    "defend":    ( 60, 110, 230),
-    "poison":    (140,  50, 220),
+    "defend":    (180, 145,  60),
+    "poison":    ( 90, 160,  60),
     "burn":      (230, 130,  30),
     "heal":      ( 60, 220, 110),
     "resurrect": ( 80, 255, 180),
     "ability":   (220, 180,  50),
     "sacrifice": (180,  30,  80),
     "damage":    (255,  80,  40),
-    "draw_card": ( 80, 160, 255),
+    "draw_card": (210, 175,  80),
     "coin":      (255, 210,  50),
     "buff":      (255, 220, 100),
     "discard":   (160, 100,  60),
+    "token":     (130, 220, 120),
+    "phase":     (180, 170, 120),
     "info":      (140, 130, 110),
 }
 EVENT_ANIM_LABELS = {
@@ -57,8 +59,26 @@ EVENT_ANIM_LABELS = {
     "coin":      "GOLD",
     "buff":      "BUFFED",
     "discard":   "DISCARDED",
+    "token":     "TOKEN",
+    "phase":     "PHASE",
     "info":      "EVENT",
 }
+
+def _mframes(frames):
+    return anim_frames(frames, MATCH_SPEED_MULTIPLIER)
+
+
+def _mticks():
+    return anim_ticks(MATCH_SPEED_MULTIPLIER)
+
+
+COLLECT_PHASE_FRAMES = _mframes(60)
+AI_TURN_START_DELAY_FRAMES = _mframes(20)
+AI_ACTION_COOLDOWN_FRAMES = _mframes(8)
+SETUP_SHUFFLE_FRAMES = _mframes(90)
+SETUP_DEAL_STAGGER_FRAMES = _mframes(9)
+YOUR_TURN_BANNER_FRAMES = _mframes(120)
+EVENT_POPUP_BASE_FRAMES = _mframes(60)
 
 MINI_W = 70
 MINI_H = 95
@@ -72,11 +92,6 @@ OPP_FIELD_Y = SCREEN_HEIGHT // 2 - 30 - FIELD_CARD_H
 DIVIDER_Y = SCREEN_HEIGHT // 2
 
 # Relic zone: portrait TCG ratio 63.5 × 88.9 mm  →  W=46, H=64
-RELIC_FIELD_W = 46
-RELIC_FIELD_H = 64
-PLAYER_RELIC_Y = PLAYER_FIELD_Y + FIELD_CARD_H + 4   # ~414
-OPP_RELIC_Y    = OPP_FIELD_Y - RELIC_FIELD_H - 4      # ~122
-
 # Approximate deck box positions for fly-in animations
 _DECK_POS_PLAYER = (SCREEN_WIDTH - 55, SCREEN_HEIGHT - 45)
 _DECK_POS_OPP    = (SCREEN_WIDTH - 55, 15)
@@ -90,8 +105,10 @@ PHASE_NAMES = {
 
 
 def build_ai_deck():
-    pool = [c for c in ALL_CARDS if c.rarity in (Rarity.COMMON, Rarity.RARE)]
+    pool = [c for c in ALL_CARDS if c.card_type != CardType.RELIC and c.rarity in (Rarity.COMMON, Rarity.RARE)]
     if len(pool) < 30:
+        pool = [c for c in ALL_CARDS if c.card_type != CardType.RELIC]
+    if not pool:
         pool = list(ALL_CARDS)
     deck = []
     names_used = {}
@@ -154,7 +171,7 @@ def _make_pixel_shield(size=8):
             dist = math.sqrt(dx * dx + dy * dy)
             if size // 2 - 2 < dist < size // 2:
                 a = random.randint(120, 200)
-                s.set_at((x, y), (80, 160, 255, a))
+                s.set_at((x, y), (180, 145, 60, a))
     _PIXEL_CACHE[key] = s
     return s
 
@@ -185,7 +202,7 @@ def _make_pixel_poison(size=5):
         for x in range(size):
             dx, dy = x - size // 2, y - size // 2
             if dx * dx + dy * dy <= (size // 2) ** 2:
-                s.set_at((x, y), (130, 40, 210, random.randint(130, 220)))
+                s.set_at((x, y), (70, 160, 50, random.randint(130, 220)))
     _PIXEL_CACHE[key] = s
     return s
 
@@ -232,11 +249,12 @@ class MatchParticle:
         self.vx, self.vy = vx, vy
 
     def update(self):
-        self.x += self.vx
-        self.y += self.vy
-        self.vy += 0.04
-        self.vx *= 0.98
-        self.life -= 1
+        speed = MATCH_SPEED_MULTIPLIER
+        self.x += self.vx * speed
+        self.y += self.vy * speed
+        self.vy += 0.04 * speed
+        self.vx *= 0.98 ** speed
+        self.life -= speed
 
     @property
     def alpha(self):
@@ -259,13 +277,18 @@ class MatchParticle:
 class CardAnim:
     """Flying card animation — purely cosmetic, never blocks input."""
 
-    __slots__ = ('type', 'card', 'sx', 'sy', 'ex', 'ey', 'timer', 'max_timer', 'angle', 'arc', 'scale_start', 'scale_end', 'priority')
+    __slots__ = (
+        'type', 'card', 'sx', 'sy', 'ex', 'ey', 'timer', 'max_timer', 'angle',
+        'arc', 'scale_start', 'scale_end', 'priority', 'hide_field_on_end'
+    )
 
-    def __init__(self, anim_type, card, start, end, duration=28, arc=True, scale_start=1.0, scale_end=1.0, priority=5):
+    def __init__(self, anim_type, card, start, end, duration=28, arc=True,
+                 scale_start=1.0, scale_end=1.0, priority=5, hide_field_on_end=False):
         self.type = anim_type   # "play" | "draw" | "draw_opp" | "destroy" | "grave_to_field" | "field_to_grave" | "field_to_hand"
         self.card = card
         self.sx, self.sy = start
         self.ex, self.ey = end
+        duration = _mframes(duration)
         self.timer = duration
         self.max_timer = duration
         self.angle = 0.0
@@ -273,6 +296,7 @@ class CardAnim:
         self.scale_start = scale_start
         self.scale_end = scale_end
         self.priority = priority  # lower = drawn first (behind)
+        self.hide_field_on_end = hide_field_on_end
 
     def update(self):
         self.timer -= 1
@@ -340,9 +364,10 @@ class FloatingText:
         self.font_size = font_size  # key into renderer.fonts
 
     def update(self):
-        self.y += self.vy
-        self.vy *= 0.96  # decelerate
-        self.life -= 1
+        speed = MATCH_SPEED_MULTIPLIER
+        self.y += self.vy * speed
+        self.vy *= 0.96 ** speed  # decelerate
+        self.life -= speed
 
     def draw(self, surface, fonts):
         if self.life <= 0:
@@ -366,6 +391,8 @@ class MatchState:
         self.field_cursor = 0
         self.target_cursor = 0
         self.mode = "hand"
+        self.browse_zone = 0        # 0=player_hand, 1=player_field, 2=opp_field
+        self._opp_field_cursor = 0
         self.anim_timer = 0
         self.particles = []
         self.shake_timer = 0
@@ -389,9 +416,13 @@ class MatchState:
         self.valid_target_indices = []
         self.selecting_targets = False
         self.multi_select = False
+        self.target_max_count = 1
+        self.target_min_count = 1
         self.target_callback = None
 
         self.end_phase_btn_rect = pygame.Rect(0, 0, 0, 0)
+
+        self._your_turn_timer = 0    # countdown for "YOUR TURN" banner (120 frames = 2 sec)
 
         self._shuffle_timer_p = 0    # player deck shuffle visual (counts down)
         self._shuffle_timer_o = 0    # opponent deck shuffle visual
@@ -423,9 +454,14 @@ class MatchState:
 
         # Pre-AI delay: gives player 1 second to see board before AI acts
         self._ai_pre_delay = 0
+        self._ai_action_cooldown = 0
+        self._ai_phase_marker = None
+        self._collect_phase_timer = 0
+        self._opening_collect_pending = False
 
         # Flying-card cosmetic animations (multiple can run concurrently)
         self._card_anims: list = []
+        self._hidden_field_cards: set = set()
 
         # Floating damage / heal / status texts
         self._floating_texts: list = []
@@ -441,6 +477,9 @@ class MatchState:
         self.selecting_own_targets: bool = False
         self.valid_own_target_cards: list = []
         self.own_target_cursor: int = 0
+        self._own_target_count: int = 1
+        self._own_target_min_count: int = 1
+        self._own_target_selected: list = []
         self.own_target_callback = None
 
         # Hand selection (discard choices)
@@ -448,14 +487,33 @@ class MatchState:
         self.hand_target_cursor: int = 0
         self.hand_target_selected: list = []
         self.hand_target_count: int = 0
+        self.hand_target_min_count: int = 1
         self.hand_target_callback = None
         self.hand_target_prompt: str = ""
+        self.hand_target_up_to: bool = False   # True = confirm with B (up-to-N)
+
+    def _qol(self, key, default=None):
+        settings = getattr(self.game, "qol_settings", {})
+        if isinstance(settings, dict):
+            return settings.get(key, default)
+        return default
+
+    def _reduced_motion(self):
+        return bool(self._qol("reduced_motion", False))
+
+    def _fx_count(self, base):
+        if self._reduced_motion():
+            return max(2, int(base * 0.45))
+        return base
 
     def start_match(self, player_deck_templates, opp_name=None, is_npc=False, npc_ref=None, opponent_deck=None):
         self.engine = MatchEngine()
         self.opp_name = opp_name or random.choice(OPP_NAMES)
         self.is_npc_duel = is_npc
         self.npc_ref = npc_ref
+        settings = getattr(self.game, "qol_settings", {})
+        self._sound.set_sfx_vol(settings.get("sfx_volume", 0.55))
+        self._sound.set_music_vol(settings.get("music_volume", 0.55))
         
         if opponent_deck:
             ai_deck = list(opponent_deck)
@@ -466,11 +524,12 @@ class MatchState:
             
         self.engine.setup(player_deck_templates, ai_deck, "You", self.opp_name)
         self.ai = MatchAI(self.engine, 1)
-        self.engine.do_collect_phase()
         self.hand_cursor = 0
         self.field_cursor = 0
         self.target_cursor = 0
         self.mode = "hand"
+        self.browse_zone = 0
+        self._opp_field_cursor = 0
         self.particles = []
         self.result_timer = 0
         self.shake_timer = 0
@@ -484,27 +543,39 @@ class MatchState:
         self._anim_queue = []
         self._current_anim = None
         self._ai_pre_delay = 0
+        self._ai_action_cooldown = 0
+        self._ai_phase_marker = None
+        self._collect_phase_timer = 0
+        self._opening_collect_pending = True
         self._card_anims = []
+        self._hidden_field_cards = set()
         self._floating_texts = []
         self._deck_gallery = None
         self._awaiting_choice = False
         self._unit_anims = {}   # id(unit) → {"type": str, "timer": int, "max": int}
-        self._shuffle_timer_p = 90   # frames; player deck shake visual
-        self._shuffle_timer_o = 90   # frames; opponent deck shake visual
+        self._shuffle_timer_p = SETUP_SHUFFLE_FRAMES
+        self._shuffle_timer_o = SETUP_SHUFFLE_FRAMES
         self._pending_draw_anims = []  # queued delayed card anims for setup deal
         self._inspect_card = None    # card being zoomed/inspected
+        self._your_turn_timer = 0
         self.selecting_own_targets = False
         self.valid_own_target_cards = []
         self.own_target_cursor = 0
+        self._own_target_count = 1
+        self._own_target_min_count = 1
+        self._own_target_selected = []
         self.own_target_callback = None
         self.selecting_hand_targets = False
         self.hand_target_cursor = 0
         self.hand_target_selected = []
         self.hand_target_count = 0
+        self.hand_target_min_count = 1
         self.hand_target_callback = None
         self.hand_target_prompt = ""
+        self.hand_target_up_to = False
         # Queue cosmetic draw animations for initial hand
         self._queue_initial_draw_anims()
+        self._trigger_event_anim("phase", duration=40, sound="phase_change", label="YOUR COLLECT")
         # Switch to battle music
         self._sound.play_battle_music()
 
@@ -704,10 +775,10 @@ class MatchState:
                         self.hand_cursor = i
                         inp["interact"] = True
                         return
-            # Fall through to inspect for field/relic clicks during DEVELOP phase
+            # Fall through to inspect for field/hand clicks during DEVELOP phase
 
         # --- ACTIVATE phase: click a player field unit to open action popup ---
-        if e.phase == Phase.ACTIVATE and e.active_player_idx == 0 and self.mode == "field":
+        if e.phase == Phase.ACTIVATE and e.active_player_idx == 0 and self.mode != "target":
             units = e.players[0].field_units
             count = len(units)
             if count:
@@ -739,22 +810,13 @@ class MatchState:
                     return True
             return False
 
-        def _check_relics(relics, y_base):
-            if not relics:
-                return False
-            sp = min(RELIC_FIELD_W + 8, (SCREEN_WIDTH - 100) // max(len(relics), 1))
-            sx0 = (SCREEN_WIDTH - len(relics) * sp) // 2
-            for i, rel in enumerate(relics):
-                if pygame.Rect(sx0 + i * sp, y_base, RELIC_FIELD_W, RELIC_FIELD_H).collidepoint(pos):
-                    self._inspect_card = rel
-                    return True
-            return False
-
-        # Check zones in priority order (field, relics, hand)
-        if _check_field(opp.field_units, OPP_FIELD_Y):   return
-        if _check_field(p.field_units, PLAYER_FIELD_Y):   return
-        if _check_relics(opp.field_relics, OPP_RELIC_Y):  return
-        if _check_relics(p.field_relics, PLAYER_RELIC_Y): return
+        # Check zones in priority order (field, hand)
+        if _check_field(opp.field_units, OPP_FIELD_Y):
+            self._sound.play("inspect")
+            return
+        if _check_field(p.field_units, PLAYER_FIELD_Y):
+            self._sound.play("inspect")
+            return
 
         # Player hand (when NOT already handled by DEVELOP phase preview)
         hand = p.hand
@@ -764,6 +826,7 @@ class MatchState:
             for i, card in enumerate(hand):
                 if pygame.Rect(sx0 + i * sp, HAND_Y, MINI_W, MINI_H).collidepoint(pos):
                     self._inspect_card = card
+                    self._sound.play("inspect")
                     return
 
     def update(self, inp):
@@ -777,7 +840,7 @@ class MatchState:
         if not e:
             return
 
-        self.anim_timer += 1
+        self.anim_timer += MATCH_SPEED_MULTIPLIER
         self._update_particles()
         self._spawn_ambient_dust()
         self._advance_anim_queue()
@@ -816,6 +879,25 @@ class MatchState:
             self.flash_timer -= 1
         if self.popup_min_timer > 0:
             self.popup_min_timer -= 1
+        if self._your_turn_timer > 0:
+            self._your_turn_timer -= 1
+        if self._collect_phase_timer > 0:
+            self._collect_phase_timer -= 1
+            return
+
+        # Opening turn starts in COLLECT: resolve it only after initial hand deal visuals finish.
+        if self._opening_collect_pending and e.active_player_idx == 0 and e.phase == Phase.COLLECT:
+            if self._shuffle_timer_p > 0 or self._shuffle_timer_o > 0:
+                return
+            if self._pending_draw_anims or self._card_anims:
+                return
+            prev_hand = len(e.players[0].hand)
+            prev_coins = e.players[0].coins
+            self._run_engine_step(e.do_collect_phase)
+            self._animate_collect_phase(0, prev_hand, prev_coins)
+            self._opening_collect_pending = False
+            self._trigger_event_anim("phase", duration=22, sound="phase_change", label="YOUR DEPLOY")
+            return
 
         # Deck gallery popup (for deck-search effects)
         if self._deck_gallery is not None:
@@ -837,8 +919,19 @@ class MatchState:
             self._handle_target_selection(inp)
             return
 
-        # Block all game logic while a sequential animation is playing
+        # B/ESC skips the current animation (and drains the queue)
         if self._current_anim is not None:
+            if inp["cancel"]:
+                self._current_anim = None
+                self._anim_queue.clear()
+            return
+
+        # Keep game-state interactions serialized while card transitions are flying.
+        if self._card_anims or self._pending_draw_anims:
+            if inp["cancel"]:
+                self._card_anims.clear()
+                self._pending_draw_anims.clear()
+                self._hidden_field_cards.clear()
             return
 
         if e.game_over:
@@ -872,18 +965,40 @@ class MatchState:
                                 g.dialogue_lines.append(f"Found card: {c_names}")
                         else:
                             g.dialogue_lines = [f"{self.opp_name} has defeated you.", "Train harder and challenge them again!"]
+                        if getattr(g, "qol_settings", {}).get("auto_save_after_duels", False):
+                            try:
+                                from systems.save_system import save_game
+                                save_game(g)
+                                g.dialogue_lines.append("Progress auto-saved.")
+                            except Exception:
+                                pass
                         g.state = STATE_DIALOGUE
             return
 
         if e.active_player_idx == 1:
-            # 1-second pause before the FIRST action of the AI's turn
+            # Phase banners for opponent side.
+            if self._ai_phase_marker != e.phase:
+                self._ai_phase_marker = e.phase
+                if e.phase == Phase.DEVELOP:
+                    self._trigger_event_anim("phase", duration=28, sound="phase_change",
+                                             label=f"{self.opp_name.upper()} DEPLOY")
+                elif e.phase == Phase.ACTIVATE:
+                    self._trigger_event_anim("phase", duration=28, sound="phase_change",
+                                             label=f"{self.opp_name.upper()} BATTLE")
+
+            # Keep AI strictly stepwise: wait until all visuals from prior step finish.
+            if self._card_anims or self._pending_draw_anims:
+                return
+            if self._ai_action_cooldown > 0:
+                self._ai_action_cooldown -= 1
+                return
+
+            # Brief wind-up before the first action of the AI turn.
             self._ai_pre_delay += 1
-            if self._ai_pre_delay < 60:
+            if self._ai_pre_delay < AI_TURN_START_DELAY_FRAMES:
                 return
             # Snapshot opponent state so we can diff after the action
             opp = e.players[1]
-            opp_field_ids     = {id(u) for u in opp.field_units}
-            opp_relic_ids     = {id(u) for u in opp.field_relics}
             opp_defending_ids = {id(u) for u in opp.field_units if u.is_defending}
             opp_activated_ids = {id(u) for u in opp.field_units if u.activated_this_turn}
             # Snapshot player state to detect collect-phase draw/coins after AI turn ends
@@ -891,28 +1006,9 @@ class MatchState:
             prev_p_coins = e.players[0].coins
 
             prev_len  = len(e.combat_log)
-            turn_over = self.ai.take_one_action()
+            turn_over = self._run_engine_step(self.ai.take_one_action)
 
             # --- Per-unit animations inferred from state diff ---
-            # Newly deployed units (including tokens from effects)
-            for u in opp.field_units:
-                if id(u) not in opp_field_ids:
-                    try:
-                        idx_u = opp.field_units.index(u)
-                        target = self._get_field_card_rect(opp.field_units, idx_u, OPP_FIELD_Y)
-                    except (ValueError, IndexError):
-                        target = pygame.Rect(SCREEN_WIDTH // 2, OPP_FIELD_Y, FIELD_CARD_W, FIELD_CARD_H)
-                    self._card_anims.append(CardAnim(
-                        "play", u,
-                        (SCREEN_WIDTH // 2, OPP_HAND_Y),
-                        target.center,
-                        duration=22, arc=True,
-                        scale_start=0.6, scale_end=1.0, priority=4,
-                    ))
-            # Newly placed relics
-            for u in opp.field_relics:
-                if id(u) not in opp_relic_ids:
-                    self._sound.play("deploy")
             # Newly defending units
             for u in opp.field_units:
                 if u.is_defending and id(u) not in opp_defending_ids:
@@ -924,27 +1020,28 @@ class MatchState:
                 if (u.activated_this_turn
                         and id(u) not in opp_activated_ids
                         and not u.is_defending):
-                    self._queue_unit_anim(u, "attack" if is_attack_action else "ability",
-                                         28 if is_attack_action else 40)
-
-            self._capture_and_queue_events(prev_len, one_per_line=False, is_ai=True)
+                    if is_attack_action:
+                        self._queue_unit_anim(
+                            u, "attack", 34,
+                            target_pos=(SCREEN_WIDTH // 2, PLAYER_FIELD_Y + FIELD_CARD_H // 2),
+                            return_to_origin=True,
+                        )
+                    else:
+                        self._queue_unit_anim(u, "ability", 40)
 
             # Animate player collect phase (runs when AI's turn ends)
-            if not e.game_over:
-                new_p_hand  = len(e.players[0].hand)
-                new_p_coins = e.players[0].coins
-                if new_p_hand > prev_p_hand:
-                    self._queue_draw_anim_player()
-                    self._sound.play("draw")
-                if new_p_coins > prev_p_coins:
-                    self._floating_texts.append(FloatingText(
-                        f"+{new_p_coins - prev_p_coins}", 90, HAND_Y - 22,
-                        color=COLOR_COIN_GOLD, life=65, vy=-0.5,
-                    ))
-                    self._sound.play("coin")
+            if turn_over and not e.game_over:
+                self._ai_phase_marker = None
+                self._trigger_event_anim("phase", duration=22, sound="phase_change",
+                                         label=f"{self.opp_name.upper()} END")
+                self._animate_collect_phase(0, prev_p_hand, prev_p_coins)
 
             if turn_over:
                 self._ai_pre_delay = 0   # reset for the next AI turn
+                self._your_turn_timer = YOUR_TURN_BANNER_FRAMES
+                self._sound.play("your_turn")
+            else:
+                self._ai_action_cooldown = AI_ACTION_COOLDOWN_FRAMES
             return
 
         # Inspect overlay: dismiss with B/Esc; blocks all other player input
@@ -968,31 +1065,87 @@ class MatchState:
         elif e.phase == Phase.ACTIVATE:
             self._handle_activate(inp, p, e.players[1])
 
+    # ---------------------------------------------------------------
+    # BROWSE ZONE HELPERS
+    # ---------------------------------------------------------------
+    def _zone_cards(self):
+        """Return the card list for the current browse zone."""
+        e = self.engine
+        if not e:
+            return []
+        if self.browse_zone == 0:
+            return e.players[0].hand
+        if self.browse_zone == 1:
+            return e.players[0].field_units
+        if self.browse_zone == 2:
+            return e.players[1].field_units
+        return []
+
+    def _zone_cursor(self):
+        if self.browse_zone == 0:
+            return self.hand_cursor
+        if self.browse_zone == 1:
+            return self.field_cursor
+        return self._opp_field_cursor
+
+    def _set_zone_cursor(self, val):
+        if self.browse_zone == 0:
+            self.hand_cursor = val
+        elif self.browse_zone == 1:
+            self.field_cursor = val
+        else:
+            self._opp_field_cursor = val
+
+    def _navigate_zone(self, dy):
+        """dy=-1 → up toward opponent (zone 0→1→2); dy=+1 → down toward player."""
+        self.browse_zone = max(0, min(2, self.browse_zone + (-dy)))
+        cards = self._zone_cards()
+        if cards:
+            self._set_zone_cursor(max(0, min(len(cards) - 1, self._zone_cursor())))
+        self._sound.play("select")
+
+    # ---------------------------------------------------------------
+    # DEVELOP PHASE
+    # ---------------------------------------------------------------
     def _handle_develop(self, inp, p):
         e = self.engine
-        hand = p.hand
 
-        if inp["start"] or inp["cancel"]:
+        if inp["start"]:
             e.end_develop()
             self._sound.play("phase_change")
+            self._trigger_event_anim("phase", duration=22, sound="phase_change", label="YOUR BATTLE")
+            self._floating_texts.append(FloatingText(
+                "→ ACTIVATE", SCREEN_WIDTH // 2, SCREEN_HEIGHT // 2,
+                color=(120, 200, 255), life=70, vy=-0.25, font_size='stat'))
             self.mode = "hand"
+            self.browse_zone = 1   # enter ACTIVATE focused on player field
             return
 
-        if not hand:
-            e.end_develop()
-            self.mode = "hand"
+        # Zone navigation: dy=-1 up (toward opp), dy=+1 down (toward player)
+        if inp["dy"] != 0:
+            self._navigate_zone(inp["dy"])
             return
 
-        if inp["dx"] != 0:
-            self.hand_cursor += inp["dx"]
-            self.hand_cursor = max(0, min(len(hand) - 1, self.hand_cursor))
-            self._sound.play("navigate")
+        zone_cards = self._zone_cards()
 
-        if inp["interact"]:
-            if self.hand_cursor < len(hand):
-                self.preview_card = hand[self.hand_cursor]
-                self.preview_card_idx = self.hand_cursor
-                self._sound.play("confirm")
+        if inp["dx"] != 0 and zone_cards:
+            cur = max(0, min(len(zone_cards) - 1, self._zone_cursor() + inp["dx"]))
+            self._set_zone_cursor(cur)
+            self._sound.play("select")
+
+        if inp["interact"] and zone_cards:
+            cur = self._zone_cursor()
+            if cur < len(zone_cards):
+                card = zone_cards[cur]
+                if self.browse_zone == 0:
+                    # Player hand: open card preview (can play)
+                    self.preview_card = card
+                    self.preview_card_idx = cur
+                    self._sound.play("confirm")
+                else:
+                    # Player/opp field: inspect only
+                    self._inspect_card = card
+                    self._sound.play("inspect")
 
     def _handle_preview(self, inp):
         e = self.engine
@@ -1007,18 +1160,7 @@ class MatchState:
             card = self.preview_card
             idx = self.preview_card_idx
             if idx < len(p.hand) and p.coins >= card.cost:
-                # Capture hand source position before play
-                _hcount = len(p.hand)
-                _hspacing = min(MINI_W + 6, (SCREEN_WIDTH - 80) // max(_hcount, 1))
-                _hstart   = (SCREEN_WIDTH - _hcount * _hspacing) // 2
-                _hand_src = (_hstart + idx * _hspacing + MINI_W // 2, HAND_Y + MINI_H // 2)
-
-                prev_len = len(e.combat_log)
-                e.play_card(idx)
-                self._capture_and_queue_events(prev_len)
-
-                # Queue play animation to field
-                self._queue_play_anim(card, _hand_src)
+                self._run_engine_step(lambda: e.play_card(idx))
 
                 # Dispatch any player choice requested by an ENTER trigger effect
                 self._check_and_dispatch_pending_choice()
@@ -1029,42 +1171,33 @@ class MatchState:
             self.preview_card = None
             self.preview_card_idx = -1
 
+    # ---------------------------------------------------------------
+    # ACTIVATE PHASE
+    # ---------------------------------------------------------------
     def _handle_activate(self, inp, p, opp):
         e = self.engine
 
-        if inp["start"] or inp["cancel"]:
+        if inp["cancel"]:
             if self.mode == "target":
                 self._sound.play("cancel")
                 self.mode = "field"
+                self.browse_zone = 1
                 return
-            self._player_end_activate()
-            self._sound.play("phase_change")
-            self.mode = "hand"
+            # B no longer ends the activate phase — only cancels target selection
             return
 
-        if self.mode == "hand":
-            self.mode = "field"
-            self.field_cursor = 0
+        if inp["start"]:
+            self._player_end_activate()
+            self._sound.play("phase_change")
+            self._floating_texts.append(FloatingText(
+                "→ END TURN", SCREEN_WIDTH // 2, SCREEN_HEIGHT // 2,
+                color=(220, 160, 80), life=70, vy=-0.25, font_size='stat'))
+            self.mode = "hand"
+            self.browse_zone = 0
+            return
 
-        if self.mode == "field":
-            units = p.field_units
-            if not units:
-                self._player_end_activate()
-                self.mode = "hand"
-                return
-
-            if inp["dx"] != 0:
-                self.field_cursor += inp["dx"]
-                self.field_cursor = max(0, min(len(units) - 1, self.field_cursor))
-                self._sound.play("navigate")
-
-            if inp["interact"]:
-                if self.field_cursor < len(units):
-                    unit = units[self.field_cursor]
-                    self._open_action_popup(unit, self.field_cursor)
-                    self._sound.play("confirm")
-
-        elif self.mode == "target":
+        # --- Target mode: choosing who to attack ---
+        if self.mode == "target":
             opp_units = opp.field_units
             has_fly = (self.field_cursor < len(p.field_units) and
                        p.field_units[self.field_cursor].has_passive(PassiveEffect.FLY))
@@ -1077,31 +1210,65 @@ class MatchState:
             if inp["dx"] != 0:
                 self.target_cursor += inp["dx"]
                 self.target_cursor = max(0, min(len(valid_indices) - 1, self.target_cursor))
-                self._sound.play("navigate")
+                self._sound.play("select")
 
             if inp["interact"]:
                 sel = valid_indices[self.target_cursor] if self.target_cursor < len(valid_indices) else -1
-                # Queue attack lunge anim on the attacking unit before it resolves
-                if self.field_cursor < len(p.field_units):
-                    self._queue_unit_anim(p.field_units[self.field_cursor], "attack", 28)
-                prev_len = len(e.combat_log)
+                attacker = p.field_units[self.field_cursor] if self.field_cursor < len(p.field_units) else None
+                target_pos = (SCREEN_WIDTH // 2, 80) if sel == -1 else self._field_unit_center(1, sel)
                 if sel == -1:
-                    result = e.declare_attack(self.field_cursor, None)
+                    result = self._run_engine_step(lambda: e.declare_attack(self.field_cursor, None))
                 else:
-                    result = e.declare_attack(self.field_cursor, sel)
+                    result = self._run_engine_step(lambda: e.declare_attack(self.field_cursor, sel))
+                if result and attacker is not None:
+                    survived = not result.attacker_destroyed
+                    self._queue_unit_anim(
+                        attacker, "attack", 36,
+                        target_pos=target_pos, return_to_origin=survived
+                    )
+                    self._spawn_hit_particles(target_pos[0], target_pos[1], count=16)
                 if result:
                     self._on_combat_result(result)
-                self._capture_and_queue_events(prev_len)
                 self.mode = "field"
+                self.browse_zone = 1
                 self._check_and_dispatch_pending_choice()
                 self.field_cursor = min(self.field_cursor, max(0, len(p.field_units) - 1))
+            return
 
-    def _begin_target_selection(self, valid_indices, is_opp_field=True, multi=False, callback=None):
+        # --- Free browse mode (all zones) ---
+        if inp["dy"] != 0:
+            self._navigate_zone(inp["dy"])
+            return
+
+        zone_cards = self._zone_cards()
+
+        if inp["dx"] != 0 and zone_cards:
+            cur = max(0, min(len(zone_cards) - 1, self._zone_cursor() + inp["dx"]))
+            self._set_zone_cursor(cur)
+            self._sound.play("select")
+
+        if inp["interact"] and zone_cards:
+            cur = self._zone_cursor()
+            if cur < len(zone_cards):
+                card = zone_cards[cur]
+                if self.browse_zone == 1:
+                    # Player field: open action popup
+                    self.mode = "field"
+                    self._open_action_popup(card, cur)
+                    self._sound.play("confirm")
+                else:
+                    # Hand or opp field: inspect
+                    self._inspect_card = card
+                    self._sound.play("inspect")
+
+    def _begin_target_selection(self, valid_indices, is_opp_field=True, multi=False, callback=None, min_count=1, max_count=1):
         self.selecting_targets = True
         self.valid_target_indices = valid_indices
         self.selected_targets = []
         self.target_cursor = 0
         self.multi_select = multi
+        self.target_max_count = max(1, max_count)
+        self.target_min_count = max(0, min_count)
         self.target_callback = callback
 
     def _handle_target_selection(self, inp):
@@ -1113,8 +1280,13 @@ class MatchState:
         if inp["cancel"]:
             if self.selected_targets:
                 self.selected_targets.pop()
-            else:
+            elif self.target_min_count == 0:
+                if self.target_callback:
+                    self._run_engine_step(lambda: self.target_callback([]))
                 self._end_target_selection()
+                self._check_and_dispatch_pending_choice()
+            else:
+                self._sound.play("cancel")
             return
 
         if inp["dx"] != 0:
@@ -1126,28 +1298,29 @@ class MatchState:
             if idx in self.selected_targets:
                 self.selected_targets.remove(idx)
             else:
-                self.selected_targets.append(idx)
+                if len(self.selected_targets) < self.target_max_count:
+                    self.selected_targets.append(idx)
                 if not self.multi_select:
-                    prev_len = len(self.engine.combat_log)
                     if self.target_callback:
-                        self.target_callback(self.selected_targets)
+                        picked = list(self.selected_targets)
+                        self._run_engine_step(lambda: self.target_callback(picked))
                     self._end_target_selection()
-                    self._capture_and_queue_events(prev_len)
                     self._check_and_dispatch_pending_choice()
                     return
 
-        if inp["start"] and self.multi_select and self.selected_targets:
-            prev_len = len(self.engine.combat_log)
+        if inp["start"] and self.multi_select and len(self.selected_targets) >= self.target_min_count:
             if self.target_callback:
-                self.target_callback(self.selected_targets)
+                picked = list(self.selected_targets)
+                self._run_engine_step(lambda: self.target_callback(picked))
             self._end_target_selection()
-            self._capture_and_queue_events(prev_len)
             self._check_and_dispatch_pending_choice()
 
     def _end_target_selection(self):
         self.selecting_targets = False
         self.selected_targets = []
         self.valid_target_indices = []
+        self.target_max_count = 1
+        self.target_min_count = 1
         self.target_callback = None
 
     # ---------------------------------------------------------------
@@ -1163,9 +1336,9 @@ class MatchState:
         kind = req.kind
 
         if kind == "target_opp_field":
-            # Reuse existing opp-field targeting system — map cards → indices
             opp = e.players[1]
             valid_indices = [i for i, u in enumerate(opp.field_units) if u in req.candidates]
+
             def _cb(selected_indices):
                 chosen = [opp.field_units[i] for i in selected_indices if i < len(opp.field_units)]
                 try:
@@ -1173,8 +1346,15 @@ class MatchState:
                 except Exception:
                     pass
                 self._sound.play("ability")
-            self._begin_target_selection(valid_indices, is_opp_field=True,
-                                         multi=(req.count > 1), callback=_cb)
+
+            self._begin_target_selection(
+                valid_indices,
+                is_opp_field=True,
+                multi=(req.count > 1),
+                callback=_cb,
+                min_count=getattr(req, "min_count", req.count),
+                max_count=req.count,
+            )
             self._sound.play("confirm")
 
         elif kind == "target_own_field":
@@ -1183,57 +1363,87 @@ class MatchState:
             self.own_target_cursor = 0
             self._own_target_prompt = req.prompt
             self._own_target_count = req.count
+            self._own_target_min_count = getattr(req, "min_count", req.count)
             self._own_target_selected = []
             self.own_target_callback = req.callback
             self._sound.play("confirm")
 
         elif kind == "target_deck":
             if req.revealed is not None:
-                self._open_deck_gallery(req.revealed, req.count, req.prompt, req.callback,
-                                        selectable=req.candidates)
+                self._open_deck_gallery(
+                    req.revealed, req.count, req.prompt, req.callback,
+                    selectable=req.candidates,
+                    min_count=getattr(req, "min_count", req.count),
+                )
             else:
-                self._open_deck_gallery(req.candidates, req.count, req.prompt, req.callback)
+                self._open_deck_gallery(
+                    req.candidates, req.count, req.prompt, req.callback,
+                    min_count=getattr(req, "min_count", req.count),
+                )
 
         elif kind == "target_reserve":
-            # Reuse the deck gallery popup — it shows cards and lets the player pick
             if req.revealed is not None:
-                self._open_deck_gallery(req.revealed, req.count, req.prompt, req.callback,
-                                        selectable=req.candidates)
+                self._open_deck_gallery(
+                    req.revealed, req.count, req.prompt, req.callback,
+                    selectable=req.candidates,
+                    min_count=getattr(req, "min_count", req.count),
+                )
             else:
-                self._open_deck_gallery(req.candidates, req.count, req.prompt, req.callback)
+                self._open_deck_gallery(
+                    req.candidates, req.count, req.prompt, req.callback,
+                    min_count=getattr(req, "min_count", req.count),
+                )
 
-        elif kind == "target_hand":
+        elif kind in ("target_hand", "discard_multi"):
             self.selecting_hand_targets = True
             self.hand_target_cursor = 0
             self.hand_target_selected = []
             self.hand_target_count = req.count
+            self.hand_target_min_count = getattr(req, "min_count", req.count)
             self.hand_target_callback = req.callback
             self.hand_target_prompt = req.prompt
+            self.hand_target_up_to = self.hand_target_min_count < self.hand_target_count
             self._sound.play("confirm")
 
         elif kind == "target_graveyard":
-            self._open_deck_gallery(req.candidates, req.count, req.prompt, req.callback)
+            self._open_deck_gallery(
+                req.candidates, req.count, req.prompt, req.callback,
+                min_count=getattr(req, "min_count", req.count),
+            )
 
         elif kind == "target_damage":
             opp = e.players[1]
             unit_cands = [c for c in req.candidates if hasattr(c, 'card_type')]
             valid_units = [i for i, u in enumerate(opp.field_units) if u in unit_cands]
-            valid_indices = valid_units + [-1]
+            can_target_player = opp in req.candidates
+            valid_indices = list(valid_units)
+            if can_target_player:
+                valid_indices.append(-1)
+
             def _cb(selected_indices):
-                idx = selected_indices[0] if selected_indices else -1
-                if idx == -1 or idx >= len(opp.field_units):
-                    chosen = [opp]
-                else:
-                    chosen = [opp.field_units[idx]]
+                chosen = []
+                for idx in selected_indices:
+                    if idx == -1:
+                        chosen.append(opp)
+                    elif 0 <= idx < len(opp.field_units):
+                        chosen.append(opp.field_units[idx])
                 try:
                     req.callback(chosen)
                 except Exception:
                     pass
                 self._sound.play("ability")
-            self._begin_target_selection(valid_indices, is_opp_field=True, multi=False, callback=_cb)
+
+            self._begin_target_selection(
+                valid_indices,
+                is_opp_field=True,
+                multi=(req.count > 1),
+                callback=_cb,
+                min_count=getattr(req, "min_count", req.count),
+                max_count=req.count,
+            )
             self._sound.play("confirm")
 
-    def _open_deck_gallery(self, cards, count, prompt, callback, selectable=None):
+    def _open_deck_gallery(self, cards, count, prompt, callback, selectable=None, min_count=None):
         """Open the deck gallery popup for the player to choose among revealed cards.
 
         selectable: optional list of CardInstance objects the player may actually
@@ -1243,6 +1453,7 @@ class MatchState:
         self._deck_gallery = {
             "cards": list(cards),
             "count": count,
+            "min_count": count if min_count is None else max(0, min(min_count, count)),
             "prompt": prompt,
             "callback": callback,
             "cursor": 0,
@@ -1261,29 +1472,63 @@ class MatchState:
             self._end_own_target_selection()
             return
         if inp["cancel"]:
-            self._end_own_target_selection()
+            if len(self._own_target_selected) >= self._own_target_min_count:
+                callback = self.own_target_callback
+                chosen = list(self._own_target_selected)
+                self._end_own_target_selection()
+                try:
+                    if callback:
+                        self._run_engine_step(lambda: callback(chosen))
+                except Exception:
+                    pass
+                self._sound.play("ability")
+                self._check_and_dispatch_pending_choice()
+            elif self._own_target_selected:
+                self._own_target_selected.pop()
+            else:
+                self._sound.play("cancel")
             return
         if inp["dx"] != 0:
             self.own_target_cursor = (self.own_target_cursor + inp["dx"]) % len(cards)
             self._sound.play("navigate")
         if inp["interact"]:
             chosen = cards[self.own_target_cursor]
+            if chosen in self._own_target_selected:
+                self._own_target_selected.remove(chosen)
+            else:
+                if len(self._own_target_selected) < self._own_target_count:
+                    self._own_target_selected.append(chosen)
+
+            if len(self._own_target_selected) >= self._own_target_count:
+                callback = self.own_target_callback
+                picked = list(self._own_target_selected)
+                self._end_own_target_selection()
+                try:
+                    if callback:
+                        self._run_engine_step(lambda: callback(picked))
+                except Exception:
+                    pass
+                self._sound.play("ability")
+                self._check_and_dispatch_pending_choice()
+        if inp["start"] and len(self._own_target_selected) >= self._own_target_min_count:
             callback = self.own_target_callback
+            picked = list(self._own_target_selected)
             self._end_own_target_selection()
-            prev_len = len(self.engine.combat_log)
             try:
                 if callback:
-                    callback([chosen])
+                    self._run_engine_step(lambda: callback(picked))
             except Exception:
                 pass
             self._sound.play("ability")
-            self._capture_and_queue_events(prev_len)
             self._check_and_dispatch_pending_choice()
 
     def _end_own_target_selection(self):
         self.selecting_own_targets = False
         self.valid_own_target_cards = []
         self.own_target_cursor = 0
+        self._own_target_count = 1
+        self._own_target_min_count = 1
+        self._own_target_selected = []
         self.own_target_callback = None
 
     # ---------------------------------------------------------------
@@ -1295,7 +1540,20 @@ class MatchState:
             self._end_hand_target_selection()
             return
         if inp["cancel"]:
-            self._end_hand_target_selection()
+            if len(self.hand_target_selected) >= self.hand_target_min_count:
+                # Confirm when minimum required picks are met.
+                chosen = list(self.hand_target_selected)
+                callback = self.hand_target_callback
+                self._end_hand_target_selection()
+                try:
+                    if callback:
+                        self._run_engine_step(lambda: callback(chosen))
+                except Exception:
+                    pass
+                self._sound.play("ability")
+                self._check_and_dispatch_pending_choice()
+            else:
+                self._sound.play("cancel")
             return
         if inp["dx"] != 0:
             self.hand_target_cursor = (self.hand_target_cursor + inp["dx"]) % len(hand)
@@ -1305,28 +1563,40 @@ class MatchState:
             if card in self.hand_target_selected:
                 self.hand_target_selected.remove(card)
             else:
-                self.hand_target_selected.append(card)
+                if len(self.hand_target_selected) < self.hand_target_count:
+                    self.hand_target_selected.append(card)
             if len(self.hand_target_selected) >= self.hand_target_count:
                 chosen = list(self.hand_target_selected)
                 callback = self.hand_target_callback
                 self._end_hand_target_selection()
-                prev_len = len(self.engine.combat_log)
                 try:
                     if callback:
-                        callback(chosen)
+                        self._run_engine_step(lambda: callback(chosen))
                 except Exception:
                     pass
                 self._sound.play("ability")
-                self._capture_and_queue_events(prev_len)
                 self._check_and_dispatch_pending_choice()
+        if inp["start"] and len(self.hand_target_selected) >= self.hand_target_min_count:
+            chosen = list(self.hand_target_selected)
+            callback = self.hand_target_callback
+            self._end_hand_target_selection()
+            try:
+                if callback:
+                    self._run_engine_step(lambda: callback(chosen))
+            except Exception:
+                pass
+            self._sound.play("ability")
+            self._check_and_dispatch_pending_choice()
 
     def _end_hand_target_selection(self):
         self.selecting_hand_targets = False
         self.hand_target_cursor = 0
         self.hand_target_selected = []
         self.hand_target_count = 0
+        self.hand_target_min_count = 1
         self.hand_target_callback = None
         self.hand_target_prompt = ""
+        self.hand_target_up_to = False
 
     # ---------------------------------------------------------------
     # DECK GALLERY POPUP
@@ -1336,23 +1606,25 @@ class MatchState:
         if gal is None:
             return
         cards = gal["cards"]
+        min_count = gal.get("min_count", gal["count"])
         cols = 5
         if not cards:
             self._close_deck_gallery()
             return
         if inp["cancel"]:
-            chosen = list(gal["selected"])
-            callback = gal["callback"]
-            self._close_deck_gallery()
-            prev_len = len(self.engine.combat_log)
-            try:
-                if callback:
-                    callback(chosen)
-            except Exception:
-                pass
-            self._sound.play("ability")
-            self._capture_and_queue_events(prev_len)
-            self._check_and_dispatch_pending_choice()
+            if len(gal["selected"]) >= min_count:
+                chosen = list(gal["selected"])
+                callback = gal["callback"]
+                self._close_deck_gallery()
+                try:
+                    if callback:
+                        self._run_engine_step(lambda: callback(chosen))
+                except Exception:
+                    pass
+                self._sound.play("ability")
+                self._check_and_dispatch_pending_choice()
+            else:
+                self._sound.play("cancel")
             return
         if inp["dx"] != 0:
             gal["cursor"] = (gal["cursor"] + inp["dx"]) % len(cards)
@@ -1369,20 +1641,30 @@ class MatchState:
             elif card in sel:
                 sel.remove(card)
             else:
-                sel.append(card)
-            if len(sel) >= gal["count"]:
+                if len(sel) < gal["count"]:
+                    sel.append(card)
+            if len(sel) >= gal["count"] and gal["count"] > 0:
                 chosen = list(sel)
                 callback = gal["callback"]
                 self._close_deck_gallery()
-                prev_len = len(self.engine.combat_log)
                 try:
                     if callback:
-                        callback(chosen)
+                        self._run_engine_step(lambda: callback(chosen))
                 except Exception:
                     pass
                 self._sound.play("ability")
-                self._capture_and_queue_events(prev_len)
                 self._check_and_dispatch_pending_choice()
+        if inp["start"] and len(gal["selected"]) >= min_count:
+            chosen = list(gal["selected"])
+            callback = gal["callback"]
+            self._close_deck_gallery()
+            try:
+                if callback:
+                    self._run_engine_step(lambda: callback(chosen))
+            except Exception:
+                pass
+            self._sound.play("ability")
+            self._check_and_dispatch_pending_choice()
 
     def _close_deck_gallery(self):
         self._deck_gallery = None
@@ -1428,21 +1710,17 @@ class MatchState:
                 self.mode = "target"
                 self.target_cursor = 0
             elif choice == "Defend":
-                prev_len = len(e.combat_log)
-                e.declare_defend(idx)
+                self._run_engine_step(lambda: e.declare_defend(idx))
                 self._sound.play("defend")
                 if idx < len(e.active_player.field_units):
                     self._queue_unit_anim(e.active_player.field_units[idx], "defend", 45)
-                self._capture_and_queue_events(prev_len)
                 self._close_action_popup()
                 self._check_and_dispatch_pending_choice()
             elif choice == "Ability":
-                prev_len = len(e.combat_log)
                 if idx < len(e.active_player.field_units):
                     self._queue_unit_anim(e.active_player.field_units[idx], "ability", 40)
-                e.use_ability(idx)
+                self._run_engine_step(lambda: e.use_ability(idx))
                 self._sound.play("ability")
-                self._capture_and_queue_events(prev_len)
                 self._close_action_popup()
                 # Dispatch any player choice requested by the ability effect
                 self._check_and_dispatch_pending_choice()
@@ -1454,6 +1732,124 @@ class MatchState:
         self.action_popup_idx = -1
         self.action_popup_options = []
         self.action_popup_cursor = 0
+
+    def _zone_anchor(self, owner_idx, zone, idx, count, card=None):
+        """Return on-screen anchor for a card in a zone."""
+        is_player = owner_idx == 0
+        if zone == "deck":
+            return _DECK_POS_PLAYER if is_player else _DECK_POS_OPP
+        if zone == "hand":
+            y_base = HAND_Y if is_player else OPP_HAND_Y
+            spacing = min(MINI_W + 6, (SCREEN_WIDTH - 80) // max(count, 1))
+            start_x = (SCREEN_WIDTH - count * spacing) // 2
+            return (start_x + idx * spacing + MINI_W // 2, y_base + MINI_H // 2)
+        if zone == "field_units":
+            y_base = PLAYER_FIELD_Y if is_player else OPP_FIELD_Y
+            if self.engine:
+                units = self.engine.players[owner_idx].field_units
+                if card in units:
+                    idx = units.index(card)
+                    count = len(units)
+            spacing = min(FIELD_CARD_W + 10, (SCREEN_WIDTH - 100) // max(count, 1))
+            start_x = (SCREEN_WIDTH - count * spacing) // 2
+            return (start_x + idx * spacing + FIELD_CARD_W // 2, y_base + FIELD_CARD_H // 2)
+        if zone == "graveyard":
+            return (SCREEN_WIDTH - 62, SCREEN_HEIGHT - 16) if is_player else (SCREEN_WIDTH - 62, 44)
+        if zone == "reserve":
+            base = _DECK_POS_PLAYER if is_player else _DECK_POS_OPP
+            return (base[0] - 52, base[1] + (10 if is_player else -10))
+        if zone == "oblivion":
+            return (-40, SCREEN_HEIGHT // 2) if is_player else (SCREEN_WIDTH + 40, SCREEN_HEIGHT // 2)
+        return None
+
+    def _snapshot_zones(self):
+        """Snapshot all card locations for transition animation diffing."""
+        if not self.engine:
+            return {}
+        snap = {}
+        for pi, p in enumerate(self.engine.players):
+            zones = (
+                ("deck", p.deck),
+                ("hand", p.hand),
+                ("field_units", p.field_units),
+                ("graveyard", p.graveyard),
+                ("reserve", p.reserve),
+                ("oblivion", p.oblivion),
+            )
+            for zone_name, cards in zones:
+                total = len(cards)
+                for idx, card in enumerate(cards):
+                    snap[id(card)] = {
+                        "card": card,
+                        "owner": pi,
+                        "zone": zone_name,
+                        "idx": idx,
+                        "count": total,
+                    }
+        return snap
+
+    def _queue_zone_transition_anims(self, before, after):
+        """Queue flying-card animations for cards that changed zones."""
+        if not before or not after:
+            return
+        for cid, src in before.items():
+            dst = after.get(cid)
+            if dst is None:
+                continue
+            if src["owner"] == dst["owner"] and src["zone"] == dst["zone"]:
+                continue
+            card = dst.get("card") or src.get("card")
+            if card is None:
+                continue
+            start = self._zone_anchor(src["owner"], src["zone"], src["idx"], src["count"], card=card)
+            end = self._zone_anchor(dst["owner"], dst["zone"], dst["idx"], dst["count"], card=card)
+            if start is None or end is None:
+                continue
+
+            # Use card-size cues based on destination zone.
+            mini_dest = dst["zone"] in ("hand", "deck", "graveyard", "reserve", "oblivion")
+            anim_type = "field_to_hand" if dst["zone"] == "hand" else "play"
+            hide_to_field = dst["zone"] == "field_units"
+            if hide_to_field:
+                self._hidden_field_cards.add(id(card))
+            self._card_anims.append(CardAnim(
+                anim_type, card, start, end,
+                duration=24 if mini_dest else 28,
+                arc=True,
+                scale_start=0.85 if mini_dest else 1.0,
+                scale_end=0.95 if mini_dest else 1.0,
+                priority=5,
+                hide_field_on_end=hide_to_field,
+            ))
+
+        # Spawn-in animation for newly created tokens.
+        for cid, dst in after.items():
+            if cid in before:
+                continue
+            card = dst.get("card")
+            if card is None or not getattr(card, "is_token", False):
+                continue
+            end = self._zone_anchor(dst["owner"], dst["zone"], dst["idx"], dst["count"], card=card)
+            if end is None:
+                continue
+            start = (end[0], end[1] - 32)
+            self._hidden_field_cards.add(id(card))
+            self._card_anims.append(CardAnim(
+                "play", card, start, end, duration=20, arc=False,
+                scale_start=0.6, scale_end=1.0, priority=4, hide_field_on_end=True
+            ))
+
+    def _run_engine_step(self, fn):
+        """Run engine mutation with zone-diff animations and log-trigger animations."""
+        before = self._snapshot_zones()
+        prev_len = len(self.engine.combat_log)
+        result = fn()
+        after = self._snapshot_zones()
+        self._queue_zone_transition_anims(before, after)
+        self._capture_and_queue_events(prev_len)
+        if len(self.engine.combat_log) == prev_len and before != after:
+            self._trigger_event_anim("info")
+        return result
 
     # ---------------------------------------------------------------
     # EVENT POPUP SYSTEM
@@ -1473,6 +1869,10 @@ class MatchState:
 
     def _infer_anim_type(self, msgs):
         combined = " ".join(msgs).lower()
+        if "collect" in combined:
+            return "phase"
+        if "token" in combined:
+            return "token"
         if "poison" in combined:
             return "poison"
         if "burn" in combined:
@@ -1483,7 +1883,7 @@ class MatchState:
             return "resurrect"
         if "defends" in combined:
             return "defend"
-        if "deploys" in combined or "casts" in combined or "places relic" in combined:
+        if "deploys" in combined or "casts" in combined:
             return "deploy"
         if ("attacks" in combined or "destroyed" in combined
                 or "directly" in combined or "clash" in combined
@@ -1520,19 +1920,22 @@ class MatchState:
         "coin":      "coin",
         "buff":      "buff",
         "discard":   "debuff",
+        "token":     "token",
+        "phase":     "phase_change",
         "info":      "navigate",
     }
 
-    def _trigger_event_anim(self, anim_type, log_index=None):
+    def _trigger_event_anim(self, anim_type, log_index=None, duration=28, sound=None, label=None):
         """Push one animation onto the sequential queue. Sound plays when it starts.
         log_index ties this animation to a specific combat_log entry so the log
         display stays gated at that message while the animation is on screen."""
-        _ANIM_DURATION = 60   # exactly 1 second at 60 fps
+        _ANIM_DURATION = _mframes(duration)
         self._anim_queue.append({
             "type":      anim_type,
             "timer":     _ANIM_DURATION,
             "max":       _ANIM_DURATION,
-            "sound":     self._SOUND_MAP.get(anim_type, "navigate"),
+            "sound":     sound or self._SOUND_MAP.get(anim_type, "navigate"),
+            "label":     label,
             "log_index": log_index,   # may be None for manually triggered anims
         })
 
@@ -1555,6 +1958,8 @@ class MatchState:
                 self._spawn_hit_particles()
             elif atype in ("deploy", "coin", "buff"):
                 self._spawn_deploy_particles()
+            elif atype == "token":
+                self._spawn_deploy_particles()
             elif atype in ("defend", "damage"):
                 self._spawn_shield_particles(0)
             elif atype == "poison":
@@ -1568,10 +1973,51 @@ class MatchState:
                 self._spawn_shield_particles(0)
             elif atype == "sacrifice":
                 self._spawn_combat_particles()
+            elif atype == "phase":
+                self._spawn_deploy_particles()
 
-    def _queue_unit_anim(self, unit, anim_type, duration=30):
-        """Attach a per-unit animation (attack lunge, defend ring, ability pulse)."""
-        self._unit_anims[id(unit)] = {"type": anim_type, "timer": duration, "max": duration}
+    def _field_unit_center(self, owner_idx, unit_idx):
+        if not self.engine:
+            return (SCREEN_WIDTH // 2, SCREEN_HEIGHT // 2)
+        units = self.engine.players[owner_idx].field_units
+        if not units:
+            return (SCREEN_WIDTH // 2, SCREEN_HEIGHT // 2)
+        unit_idx = max(0, min(len(units) - 1, unit_idx))
+        spacing = min(FIELD_CARD_W + 10, (SCREEN_WIDTH - 100) // max(len(units), 1))
+        total_w = len(units) * spacing
+        start_x = (SCREEN_WIDTH - total_w) // 2
+        y_base = PLAYER_FIELD_Y if owner_idx == 0 else OPP_FIELD_Y
+        return (
+            start_x + unit_idx * spacing + FIELD_CARD_W // 2,
+            y_base + FIELD_CARD_H // 2,
+        )
+
+    def _queue_unit_anim(self, unit, anim_type, duration=30, target_pos=None, return_to_origin=False):
+        """Attach a per-unit animation (attack lunge/crash, defend ring, ability pulse)."""
+        duration = _mframes(duration)
+        data = {"type": anim_type, "timer": duration, "max": duration}
+        if anim_type == "attack" and target_pos is not None:
+            if unit.owner_index == 0 and unit in self.engine.players[0].field_units:
+                idx = self.engine.players[0].field_units.index(unit)
+                ox, oy = self._field_unit_center(0, idx)
+            elif unit.owner_index == 1 and unit in self.engine.players[1].field_units:
+                idx = self.engine.players[1].field_units.index(unit)
+                ox, oy = self._field_unit_center(1, idx)
+            else:
+                ox, oy = (SCREEN_WIDTH // 2, SCREEN_HEIGHT // 2)
+            tx, ty = target_pos
+            dx = tx - ox
+            dy = ty - oy
+            dist = max(1.0, math.hypot(dx, dy))
+            max_lunge = 190.0
+            if dist > max_lunge:
+                s = max_lunge / dist
+                dx *= s
+                dy *= s
+            data["dx"] = dx
+            data["dy"] = dy
+            data["return"] = bool(return_to_origin)
+        self._unit_anims[id(unit)] = data
 
     def _update_unit_anims(self):
         for uid in list(self._unit_anims):
@@ -1590,9 +2036,15 @@ class MatchState:
         if result.is_direct or result.damage_to_player > 0 or result.overrun_damage > 0:
             dmg = result.damage_to_player or result.overrun_damage or (atk.current_attack if atk else 0)
             intensity = min(10, max(4, dmg * 2))
-            self.shake_timer = intensity + 4
-            self.shake_intensity = max(3, intensity // 2)
-            self.flash_timer = 10
+            shake_scale = float(self._qol("screen_shake_scale", 1.0))
+            if shake_scale <= 0.0:
+                self.shake_timer = 0
+                self.shake_intensity = 0
+            else:
+                scaled_intensity = max(1, int(round(intensity * shake_scale)))
+                self.shake_timer = _mframes(scaled_intensity + 4)
+                self.shake_intensity = max(2, scaled_intensity // 2)
+            self.flash_timer = _mframes(6 if self._reduced_motion() else 10)
             self.flash_color = (255, 50, 50)
             self._spawn_hit_particles()
             self._sound.play("direct_attack")
@@ -1652,7 +2104,7 @@ class MatchState:
         # Play shuffle sound for both decks simultaneously
         self._sound.play("shuffle")
 
-        # Player hand: one card every 9 frames after the 90-frame shuffle
+        # Player hand: one card every stagger step after setup shuffle.
         hand  = p.hand
         count = len(hand)
         if count:
@@ -1662,7 +2114,7 @@ class MatchState:
                 hx = start_x + i * spacing + MINI_W // 2
                 hy = HAND_Y + MINI_H // 2
                 self._pending_draw_anims.append({
-                    "delay": i * 9,      # stagger after shuffle timer expires
+                    "delay": i * SETUP_DEAL_STAGGER_FRAMES,
                     "for":   "player",
                     "card":  card,
                     "start": _DECK_POS_PLAYER,
@@ -1679,7 +2131,7 @@ class MatchState:
                 ox = opp_sx + i * opp_sp + MINI_W // 2
                 oy = OPP_HAND_Y + MINI_H // 2
                 self._pending_draw_anims.append({
-                    "delay": i * 9,
+                    "delay": i * SETUP_DEAL_STAGGER_FRAMES,
                     "for":   "opponent",
                     "card":  opp.hand[i] if i < len(opp.hand) else None,
                     "start": _DECK_POS_OPP,
@@ -1736,27 +2188,54 @@ class MatchState:
             duration=24, arc=True, scale_start=0.4, scale_end=1.0,
         ))
 
+    def _animate_collect_phase(self, player_idx, prev_hand, prev_coins):
+        """Animate draw/coin gains from collect phase for the requested player."""
+        if not self.engine:
+            return
+        p = self.engine.players[player_idx]
+        gained_cards = max(0, len(p.hand) - prev_hand)
+        gained_coins = max(0, p.coins - prev_coins)
+
+        self._collect_phase_timer = max(self._collect_phase_timer, COLLECT_PHASE_FRAMES)
+        who = "YOUR" if player_idx == 0 else f"{self.opp_name.upper()}'S"
+        self._trigger_event_anim(
+            "phase",
+            duration=COLLECT_PHASE_FRAMES,
+            sound="collect",
+            label=f"{who} COLLECT",
+        )
+
+        if gained_cards > 0:
+            # Draw movement is already animated by zone-transition diffs in _run_engine_step.
+            self._sound.play("draw")
+
+        if gained_coins > 0:
+            tx = 90
+            ty = HAND_Y - 22 if player_idx == 0 else OPP_HAND_Y + MINI_H + 14
+            self._floating_texts.append(FloatingText(
+                f"+{gained_coins}", tx, ty,
+                color=COLOR_COIN_GOLD, life=65, vy=-0.5,
+            ))
+            self._sound.play("coin")
+
+        label_y = HAND_Y - 36 if player_idx == 0 else OPP_HAND_Y + MINI_H + 24
+        self._floating_texts.append(FloatingText(
+            "COLLECT", SCREEN_WIDTH // 2, label_y,
+            color=(220, 190, 120), life=50, vy=-0.35, font_size='tiny'
+        ))
+
     def _player_end_activate(self):
         """End the player's activate phase and animate the opponent's collect phase."""
         e   = self.engine
         opp = e.players[1]
         prev_opp_hand  = len(opp.hand)
         prev_opp_coins = opp.coins
-        e.end_activate()
+        self._trigger_event_anim("phase", duration=22, sound="phase_change", label="YOUR END")
+        self._run_engine_step(e.end_activate)
         if e.game_over:
             return
-        # Opponent drew a card during their collect phase
-        if len(opp.hand) > prev_opp_hand:
-            self._queue_draw_anim_opp()
-            self._sound.play("draw")
-        # Opponent gained coins
-        if opp.coins > prev_opp_coins:
-            coin_gain = opp.coins - prev_opp_coins
-            self._floating_texts.append(FloatingText(
-                f"+{coin_gain}", 90, OPP_HAND_Y + MINI_H + 14,
-                color=COLOR_COIN_GOLD, life=65, vy=-0.5,
-            ))
-            self._sound.play("coin")
+        self._ai_phase_marker = None
+        self._animate_collect_phase(1, prev_opp_hand, prev_opp_coins)
 
     def _draw_deck_shuffle(self, screen, r, pos, timer, max_timer):
         """Draw a jiggling stacked-cards visual during the setup shuffle."""
@@ -1771,14 +2250,16 @@ class MatchState:
             rect = pygame.Rect(dx - 18 + ox, dy - 24 + oy, 36, 48)
             pygame.draw.rect(screen, (18, 12, 35), rect, border_radius=3)
             pygame.draw.rect(screen, (75, 58, 38), rect, 1, border_radius=3)
-        if timer > 20:
-            alpha = min(255, (timer - 20) * 9)
+        threshold = _mframes(20)
+        if timer > threshold:
+            alpha = min(255, (timer - threshold) * 9)
             txt = r.fonts.tiny.render("SHUFFLING", True, (200, 175, 100))
             txt.set_alpha(alpha)
             screen.blit(txt, (dx - txt.get_width() // 2, dy + 28))
 
     def _spawn_ambient_dust(self):
-        if random.random() < 0.04:
+        spawn_r = 0.02 if self._reduced_motion() else 0.04
+        if random.random() < spawn_r:
             self.particles.append(MatchParticle(
                 random.randint(0, SCREEN_WIDTH), SCREEN_HEIGHT + 5,
                 sprite=random.choice(self._dust_sprites),
@@ -1788,7 +2269,7 @@ class MatchState:
 
     def _spawn_deploy_particles(self):
         cx, cy = SCREEN_WIDTH // 2, PLAYER_FIELD_Y + FIELD_CARD_H // 2
-        for _ in range(18):
+        for _ in range(self._fx_count(18)):
             self.particles.append(MatchParticle(
                 cx + random.randint(-30, 30), cy + random.randint(-10, 10),
                 sprite=random.choice(self._spark_sprites),
@@ -1798,7 +2279,7 @@ class MatchState:
 
     def _spawn_combat_particles(self):
         cx, cy = SCREEN_WIDTH // 2, DIVIDER_Y
-        for _ in range(22):
+        for _ in range(self._fx_count(22)):
             self.particles.append(MatchParticle(
                 cx + random.randint(-60, 60), cy + random.randint(-20, 20),
                 sprite=random.choice(self._hit_sprites),
@@ -1806,9 +2287,10 @@ class MatchState:
                 vx=random.uniform(-3, 3), vy=random.uniform(-4, 1)
             ))
 
-    def _spawn_hit_particles(self):
-        cx, cy = SCREEN_WIDTH // 2, OPP_FIELD_Y + FIELD_CARD_H
-        for _ in range(12):
+    def _spawn_hit_particles(self, cx=None, cy=None, count=12):
+        if cx is None or cy is None:
+            cx, cy = SCREEN_WIDTH // 2, OPP_FIELD_Y + FIELD_CARD_H
+        for _ in range(self._fx_count(count)):
             self.particles.append(MatchParticle(
                 cx + random.randint(-40, 40), cy + random.randint(-15, 15),
                 sprite=random.choice(self._hit_sprites),
@@ -1826,7 +2308,7 @@ class MatchState:
         start_x = (SCREEN_WIDTH - total_w) // 2
         cx = start_x + unit_idx * spacing + FIELD_CARD_W // 2
         cy = PLAYER_FIELD_Y + FIELD_CARD_H // 2
-        for _ in range(14):
+        for _ in range(self._fx_count(14)):
             angle = random.uniform(0, 2 * math.pi)
             self.particles.append(MatchParticle(
                 cx + math.cos(angle) * 20, cy + math.sin(angle) * 20,
@@ -1839,7 +2321,7 @@ class MatchState:
         for y_base in (PLAYER_FIELD_Y, OPP_FIELD_Y):
             cx = SCREEN_WIDTH // 2
             cy = y_base + FIELD_CARD_H // 2
-            for _ in range(14):
+            for _ in range(self._fx_count(14)):
                 self.particles.append(MatchParticle(
                     cx + random.randint(-60, 60), cy + random.randint(-10, 20),
                     sprite=random.choice(self._poison_sprites),
@@ -1849,7 +2331,7 @@ class MatchState:
 
     def _spawn_burn_particles(self):
         cx = SCREEN_WIDTH // 2
-        for _ in range(24):
+        for _ in range(self._fx_count(24)):
             self.particles.append(MatchParticle(
                 cx + random.randint(-80, 80), DIVIDER_Y + random.randint(-30, 30),
                 sprite=random.choice(self._fire_sprites),
@@ -1859,7 +2341,7 @@ class MatchState:
 
     def _spawn_heal_particles(self):
         cx, cy = SCREEN_WIDTH // 2, PLAYER_FIELD_Y + FIELD_CARD_H // 2
-        for _ in range(16):
+        for _ in range(self._fx_count(16)):
             self.particles.append(MatchParticle(
                 cx + random.randint(-50, 50), cy + random.randint(-20, 20),
                 sprite=random.choice(self._heal_sprites),
@@ -1882,9 +2364,15 @@ class MatchState:
         for anim in self._card_anims[:]:
             if not anim.update():
                 self._card_anims.remove(anim)
+                if anim.hide_field_on_end and anim.card is not None:
+                    self._hidden_field_cards.discard(id(anim.card))
         # Cap at 6 simultaneous animations to avoid visual noise
         if len(self._card_anims) > 6:
+            dropped = self._card_anims[:-6]
             self._card_anims = self._card_anims[-6:]
+            for anim in dropped:
+                if anim.hide_field_on_end and anim.card is not None:
+                    self._hidden_field_cards.discard(id(anim.card))
 
     def _draw_card_anims(self, screen, r):
         """Render all active flying card animations sorted by priority."""
@@ -1894,14 +2382,22 @@ class MatchState:
         # Draw lower priority (higher number) first so important ones render on top
         for anim in sorted(self._card_anims, key=lambda a: -a.priority):
             card = getattr(anim, "card", None)
-            if card is None:
-                continue
 
             cx, cy = anim.pos
             scale = anim.scale
             alpha = anim.alpha
 
-            if anim.type in ("draw", "draw_initial", "draw_opp", "field_to_hand"):
+            if card is None and anim.type == "draw_opp":
+                w = max(24, int(MINI_W * scale))
+                h = max(36, int(MINI_H * scale))
+                card_surf = pygame.Surface((w, h), pygame.SRCALPHA)
+                pygame.draw.rect(card_surf, (20, 18, 30), (0, 0, w, h), border_radius=5)
+                pygame.draw.rect(card_surf, (90, 75, 120), (2, 2, w - 4, h - 4), border_radius=4)
+                pygame.draw.rect(card_surf, (40, 35, 55), (6, 6, w - 12, h - 12), border_radius=3)
+                pygame.draw.rect(card_surf, (120, 105, 150), (0, 0, w, h), 1, border_radius=5)
+            elif card is None:
+                continue
+            elif anim.type in ("draw", "draw_initial", "draw_opp", "field_to_hand"):
                 w = max(24, int(MINI_W * scale))
                 h = max(36, int(MINI_H * scale))
                 card_surf = self._mini_card_surf(r, card, w, h)
@@ -1933,7 +2429,7 @@ class MatchState:
         frac  = t / max_t   # 1.0 at start → 0.0 at end
 
         color = EVENT_ANIM_COLORS.get(atype, (140, 130, 110))
-        label = EVENT_ANIM_LABELS.get(atype, "EVENT")
+        label = a.get("label") or EVENT_ANIM_LABELS.get(atype, "EVENT")
 
         # --- Per-type overlay ---
         if atype == "combat":
@@ -1987,6 +2483,11 @@ class MatchState:
             surf = pygame.Surface((SCREEN_WIDTH, 50), pygame.SRCALPHA)
             surf.fill((80, 160, 255, alpha))
             screen.blit(surf, (0, SCREEN_HEIGHT - 130))
+        elif atype == "phase":
+            alpha = int(frac * 55)
+            band = pygame.Surface((SCREEN_WIDTH, 56), pygame.SRCALPHA)
+            band.fill((150, 130, 80, alpha))
+            screen.blit(band, (0, SCREEN_HEIGHT // 2 - 28))
 
         else:
             # Generic full-screen tint for poison/burn/heal/resurrect/ability/discard/info
@@ -2032,6 +2533,9 @@ class MatchState:
 
         screen.fill(COLOR_BOARD_BG)
         self._draw_board_bg(screen, sx, sy)
+        self._draw_turn_spotlight(screen, sx, sy)
+        self._draw_board_ornaments(screen, sx, sy)
+        self._draw_desert_heat(screen, sx, sy)
 
         p0, p1 = e.players[0], e.players[1]
 
@@ -2045,9 +2549,6 @@ class MatchState:
         self._draw_field_with_auras(screen, r, p1.field_units, OPP_FIELD_Y, False, sx, sy)
         self._draw_field_with_auras(screen, r, p0.field_units, PLAYER_FIELD_Y, True, sx, sy)
 
-        self._draw_field_relics(screen, r, p1.field_relics, OPP_RELIC_Y, sx, sy)
-        self._draw_field_relics(screen, r, p0.field_relics, PLAYER_RELIC_Y, sx, sy)
-
         self._draw_hand(screen, r, p0.hand, HAND_Y, True, sx, sy)
         _opp_pending = sum(1 for _e in self._pending_draw_anims if _e.get("for") == "opponent")
         self._draw_opp_hand(screen, r, max(0, len(p1.hand) - _opp_pending), OPP_HAND_Y, sx, sy)
@@ -2058,12 +2559,13 @@ class MatchState:
         # Deck shuffle visual during game setup
         if self._shuffle_timer_p > 0:
             self._draw_deck_shuffle(screen, r, (_DECK_POS_PLAYER[0] + sx, _DECK_POS_PLAYER[1] + sy),
-                                    self._shuffle_timer_p, 90)
+                                    self._shuffle_timer_p, SETUP_SHUFFLE_FRAMES)
         if self._shuffle_timer_o > 0:
             self._draw_deck_shuffle(screen, r, (_DECK_POS_OPP[0] + sx, _DECK_POS_OPP[1] + sy),
-                                    self._shuffle_timer_o, 90)
+                                    self._shuffle_timer_o, SETUP_SHUFFLE_FRAMES)
 
         self._draw_phase_bar(screen, r, e.phase, sx, sy)
+        self._draw_status_ribbon(screen, r, e, sx, sy)
         self._draw_end_phase_button(screen, r, e.phase, sx, sy)
 
         for p in self.particles:
@@ -2073,7 +2575,8 @@ class MatchState:
         self._draw_effect_anims(screen, r)
 
         if self.flash_timer > 0:
-            flash_alpha = int((self.flash_timer / 10) * 70)
+            flash_base = max(1, _mframes(10))
+            flash_alpha = int((self.flash_timer / flash_base) * 70)
             flash_surf = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
             flash_surf.fill((*self.flash_color, flash_alpha))
             screen.blit(flash_surf, (0, 0))
@@ -2090,10 +2593,11 @@ class MatchState:
             self._draw_card_preview(screen, r)
 
         # Show "Thinking..." indicator during AI pre-delay
-        if e.active_player_idx == 1 and 0 < self._ai_pre_delay < 60 and not e.game_over:
-            dots = "." * (1 + (self._ai_pre_delay // 15) % 3)
+        if e.active_player_idx == 1 and 0 < self._ai_pre_delay < AI_TURN_START_DELAY_FRAMES and not e.game_over:
+            dot_step = max(1, _mframes(15))
+            dots = "." * int(1 + (self._ai_pre_delay // dot_step) % 3)
             think_surf = r.fonts.stat.render(f"{self.opp_name} thinking{dots}", True, (200, 180, 140))
-            think_alpha = min(255, self._ai_pre_delay * 6)
+            think_alpha = min(255, int(self._ai_pre_delay * (255 / max(1, AI_TURN_START_DELAY_FRAMES))))
             think_surf.set_alpha(think_alpha)
             tx = SCREEN_WIDTH // 2 - think_surf.get_width() // 2
             ty = OPP_FIELD_Y - 24
@@ -2102,8 +2606,12 @@ class MatchState:
 
         if e.game_over:
             self._draw_result(screen, r)
-        elif self.preview_card is None and self.action_popup_unit is None:
+        elif self.preview_card is None and self.action_popup_unit is None and self._collect_phase_timer <= 0:
             self._draw_controls_hint(screen, r, e.phase)
+
+        # "YOUR TURN" flash banner
+        if self._your_turn_timer > 0 and not e.game_over:
+            self._draw_your_turn_banner(screen, r)
 
         # Floating damage / heal texts (above everything except result screen)
         self._draw_floating_texts(screen, r)
@@ -2139,6 +2647,7 @@ class MatchState:
         selected = gal["selected"]
         prompt = gal["prompt"]
         count_needed = gal["count"]
+        min_needed = gal.get("min_count", count_needed)
 
         # Full-screen overlay
         overlay = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
@@ -2183,7 +2692,10 @@ class MatchState:
 
         # Hint
         n_sel = len(selected)
-        hint = f"[A] Select  [B] Confirm/Cancel  ({n_sel}/{count_needed} chosen)"
+        if min_needed < count_needed:
+            hint = f"[A] Select  [Start/B] Confirm  ({n_sel}/{min_needed}-{count_needed})"
+        else:
+            hint = f"[A] Select  [B] Cancel  ({n_sel}/{count_needed})"
         hint_surf = r.fonts.tiny.render(hint, True, (140, 130, 100))
         screen.blit(hint_surf, (SCREEN_WIDTH // 2 - hint_surf.get_width() // 2,
                                 SCREEN_HEIGHT - 20))
@@ -2216,12 +2728,22 @@ class MatchState:
             y = PLAYER_FIELD_Y
             card_rect = pygame.Rect(x, y, FIELD_CARD_W, FIELD_CARD_H)
             if unit in valid_cards:
-                if unit is current_target:
+                if unit in self._own_target_selected:
+                    _draw_aura(screen, card_rect, (80, 220, 120), self.anim_timer)
+                elif unit is current_target:
                     _draw_aura(screen, card_rect, (220, 200, 80), self.anim_timer)
                 else:
                     _draw_aura(screen, card_rect, (180, 160, 60), self.anim_timer)
 
-        hint = r.fonts.tiny.render("[A] Confirm  [B] Cancel", True, (140, 130, 100))
+        n_sel = len(self._own_target_selected)
+        if self._own_target_min_count < self._own_target_count:
+            hint_txt = (
+                f"[A] Pick  [Start/B] Confirm "
+                f"({n_sel}/{self._own_target_min_count}-{self._own_target_count})"
+            )
+        else:
+            hint_txt = f"[A] Pick  [B] Cancel  ({n_sel}/{self._own_target_count})"
+        hint = r.fonts.tiny.render(hint_txt, True, (140, 130, 100))
         screen.blit(hint, (SCREEN_WIDTH // 2 - hint.get_width() // 2, SCREEN_HEIGHT - 20))
 
     def _draw_hand_target_selection(self, screen, r):
@@ -2253,8 +2775,14 @@ class MatchState:
                 _draw_aura(screen, card_rect, (220, 200, 80), self.anim_timer)
 
         n_sel = len(self.hand_target_selected)
-        hint = r.fonts.tiny.render(f"[A] Pick  [B] Cancel  ({n_sel}/{self.hand_target_count})",
-                                   True, (140, 130, 100))
+        if self.hand_target_min_count < self.hand_target_count:
+            hint_txt = (
+                f"[A] Pick  [Start/B] Confirm "
+                f"({n_sel}/{self.hand_target_min_count}-{self.hand_target_count})"
+            )
+        else:
+            hint_txt = f"[A] Pick  [B] Cancel  ({n_sel}/{self.hand_target_count})"
+        hint = r.fonts.tiny.render(hint_txt, True, (140, 130, 100))
         screen.blit(hint, (SCREEN_WIDTH // 2 - hint.get_width() // 2, SCREEN_HEIGHT - 20))
 
     def _make_hatch(self, w, h):
@@ -2291,8 +2819,8 @@ class MatchState:
 
         # Player unit field zone
         pf_rect = (sx + 18, PLAYER_FIELD_Y + sy - 4, SCREEN_WIDTH - 36, FIELD_CARD_H + 8)
-        pf_fill   = (70, 120, 200, 14) if is_player_turn else (50, 70, 100, 8)
-        pf_border = (80, 130, 210, 32) if is_player_turn else (60, 80, 110, 18)
+        pf_fill   = (160, 125, 45, 14) if is_player_turn else (80, 62, 28, 8)
+        pf_border = (180, 145, 55, 32) if is_player_turn else (90, 70, 32, 18)
         _zone_border(pf_rect, pf_fill, pf_border)
 
         # Opponent unit field zone
@@ -2302,10 +2830,6 @@ class MatchState:
         _zone_border(of_rect, of_fill, of_border)
 
         # Relic zones — gold tint
-        for ry in (PLAYER_RELIC_Y, OPP_RELIC_Y):
-            rr = (sx + 25, ry + sy - 2, SCREEN_WIDTH - 50, RELIC_FIELD_H + 4)
-            draw_rect_alpha(screen, (160, 130, 50, 10), rr, border_radius=5)
-
         # Zone labels at very low opacity
         label_font = self.game.renderer.fonts.tiny
         for lbl_text, lbl_y in [("OPPONENT", sy + 8), ("YOUR FIELD", DIVIDER_Y + sy + 8)]:
@@ -2335,6 +2859,76 @@ class MatchState:
             pygame.draw.circle(gs, (*bright, alpha), (gem_r + 1, gem_r + 1), gem_r)
             screen.blit(gs, (gx - gem_r, DIVIDER_Y + sy - gem_r))
 
+    def _draw_turn_spotlight(self, screen, sx, sy):
+        """Subtle top/bottom emphasis to show whose turn it is at a glance."""
+        e = self.engine
+        if not e:
+            return
+        player_turn = (e.active_player_idx == 0)
+        top_alpha = 12 if player_turn else 26
+        bot_alpha = 26 if player_turn else 12
+
+        top_tint = pygame.Surface((SCREEN_WIDTH, DIVIDER_Y), pygame.SRCALPHA)
+        top_tint.fill((150, 80, 60, top_alpha))
+        screen.blit(top_tint, (sx, sy))
+
+        bot_tint = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT - DIVIDER_Y), pygame.SRCALPHA)
+        bot_tint.fill((170, 120, 50, bot_alpha))
+        screen.blit(bot_tint, (sx, DIVIDER_Y + sy))
+
+        focus_y = PLAYER_FIELD_Y if player_turn else OPP_FIELD_Y
+        band_alpha = 34 if player_turn else 28
+        draw_rect_alpha(screen, (220, 180, 90, band_alpha),
+                        (sx + 14, focus_y + sy - 6, SCREEN_WIDTH - 28, FIELD_CARD_H + 12),
+                        border_radius=10)
+
+    def _draw_board_ornaments(self, screen, sx, sy):
+        """Frame polish: vignette, corners, and soft divider glow."""
+        # Edge vignette
+        edge = 28
+        for i in range(edge):
+            a = int((1.0 - i / edge) * 20)
+            draw_rect_alpha(screen, (0, 0, 0, a), (sx + i, sy + i, SCREEN_WIDTH - i * 2, SCREEN_HEIGHT - i * 2))
+
+        # Corner ornaments
+        corner_col = (165, 130, 70)
+        shadow_col = (35, 24, 14)
+        size = 16
+        corners = [
+            (sx + 8, sy + 8, 1, 1),
+            (sx + SCREEN_WIDTH - 8, sy + 8, -1, 1),
+            (sx + 8, sy + SCREEN_HEIGHT - 8, 1, -1),
+            (sx + SCREEN_WIDTH - 8, sy + SCREEN_HEIGHT - 8, -1, -1),
+        ]
+        for cx, cy, dx, dy in corners:
+            pygame.draw.line(screen, shadow_col, (cx, cy), (cx + dx * size, cy), 4)
+            pygame.draw.line(screen, shadow_col, (cx, cy), (cx, cy + dy * size), 4)
+            pygame.draw.line(screen, corner_col, (cx, cy), (cx + dx * size, cy), 2)
+            pygame.draw.line(screen, corner_col, (cx, cy), (cx, cy + dy * size), 2)
+
+        # Animated center divider haze
+        pulse = (math.sin(self.anim_timer * 0.06) + 1) * 0.5
+        haze_a = int(22 + pulse * 18)
+        draw_rect_alpha(screen, (180, 145, 70, haze_a),
+                        (sx, DIVIDER_Y + sy - 10, SCREEN_WIDTH, 20),
+                        border_radius=6)
+
+    def _draw_desert_heat(self, screen, sx, sy):
+        """Subtle desert mirage shimmer for theme cohesion."""
+        t = self.anim_timer / 22.0
+        for i in range(4):
+            wave_y = int(SCREEN_HEIGHT * (0.18 + i * 0.18))
+            amp = 8 + i * 2
+            alpha = 10 + i * 4
+            pts = []
+            for x in range(0, SCREEN_WIDTH + 24, 24):
+                y = wave_y + int(math.sin(t + i * 1.7 + x * 0.018) * amp)
+                pts.append((sx + x, sy + y))
+            if len(pts) >= 2:
+                surf = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
+                pygame.draw.lines(surf, (255, 210, 130, alpha), False, pts, 2)
+                screen.blit(surf, (0, 0))
+
     def _draw_deck_pile(self, screen, r, deck_count, pos, sx, sy):
         """Draw a visual face-down card pile at pos with a count badge."""
         dx, dy = pos[0] + sx, pos[1] + sy
@@ -2359,8 +2953,15 @@ class MatchState:
                                    (rx + pile_w // 2, ry + pile_h // 2), 8)
                 pygame.draw.circle(screen, (155, 115, 68),
                                    (rx + pile_w // 2 - 1, ry + pile_h // 2 - 1), 4)
-        # Count badge below pile
-        cnt_surf = r.fonts.small.render(str(deck_count), True, (220, 200, 160))
+        # Count badge below pile — red if low (≤4), gold otherwise
+        if deck_count <= 4:
+            pulse_a = int(180 + math.sin(_mticks() / 200.0) * 75)
+            cnt_color = (255, 80, 80)
+        else:
+            pulse_a = 255
+            cnt_color = (220, 200, 160)
+        cnt_surf = r.fonts.small.render(str(deck_count), True, cnt_color)
+        cnt_surf.set_alpha(pulse_a)
         badge_x = dx - cnt_surf.get_width() // 2
         badge_y = dy + pile_h // 2 + 3
         draw_rect_alpha(screen, (0, 0, 0, 160),
@@ -2386,17 +2987,17 @@ class MatchState:
 
         # Active-turn glow border (animated)
         if is_active:
-            t_ms  = pygame.time.get_ticks()
+            t_ms = _mticks()
             pulse = (math.sin(t_ms / 400.0) + 1) * 0.5
             ga    = int(40 + pulse * 50)
-            gc    = (80, 160, 255) if bottom else (220, 100, 80)
+            gc    = (180, 145, 55) if bottom else (220, 100, 80)
             draw_rect_alpha(screen, (*gc, ga), panel_rect.inflate(4, 4), border_radius=10)
 
         # Damage-targeting highlight: red pulse when player chooses this opponent as target
         if (not bottom and self.selecting_targets and -1 in self.valid_target_indices
                 and self.target_cursor < len(self.valid_target_indices)
                 and self.valid_target_indices[self.target_cursor] == -1):
-            t_ms = pygame.time.get_ticks()
+            t_ms = _mticks()
             pulse = (math.sin(t_ms / 200.0) + 1) * 0.5
             ra = int(80 + pulse * 120)
             draw_rect_alpha(screen, (220, 60, 60, ra), panel_rect.inflate(6, 6), border_radius=10)
@@ -2404,7 +3005,7 @@ class MatchState:
         # Panel body: dark fill + warm gradient + gold border
         draw_rect_alpha(screen, (0, 0, 0, 205), panel_rect, border_radius=8)
         inner_r = panel_rect.inflate(-2, -2)
-        draw_gradient_rect(screen, inner_r, (48, 36, 24), (22, 16, 32))
+        draw_gradient_rect(screen, inner_r, (48, 36, 24), (28, 18, 8))
         border_col = (120, 95, 55) if is_active else (75, 62, 42)
         pygame.draw.rect(screen, border_col, panel_rect, 1, border_radius=8)
 
@@ -2413,7 +3014,7 @@ class MatchState:
         screen.blit(name_surf, (panel_rect.x + 8, panel_rect.y + 4))
 
         # ── Giant LP number ───────────────────────────────────────────────
-        ticks = pygame.time.get_ticks()
+        ticks = _mticks()
         lp_surf = r.fonts.large_title.render(str(lp), True, lp_color)
         if lp <= 5:
             pulse_a = int(180 + (math.sin(ticks / 180.0) + 1) * 0.5 * 75)
@@ -2474,6 +3075,8 @@ class MatchState:
             has_fly = e.players[0].field_units[self.field_cursor].has_passive(PassiveEffect.FLY)
 
         for i, unit in enumerate(units):
+            if id(unit) in self._hidden_field_cards:
+                continue
             x = start_x + i * spacing + sx
             y = y_base + sy
 
@@ -2481,8 +3084,29 @@ class MatchState:
             ua = self._unit_anims.get(id(unit))
             if ua and ua["type"] == "attack":
                 progress = 1.0 - ua["timer"] / ua["max"]
-                lunge = int(math.sin(progress * math.pi) * 20)
-                y += -lunge if is_player else lunge
+                if "dx" in ua and "dy" in ua:
+                    dx = ua["dx"]
+                    dy = ua["dy"]
+                    if ua.get("return", False):
+                        # Crash to target, then retreat to origin.
+                        if progress < 0.55:
+                            t = progress / 0.55
+                            ease = 1.0 - (1.0 - t) ** 3
+                            x += int(dx * ease)
+                            y += int(dy * ease)
+                        else:
+                            t = (progress - 0.55) / 0.45
+                            ease = t * t * (3.0 - 2.0 * t)
+                            x += int(dx * (1.0 - ease))
+                            y += int(dy * (1.0 - ease))
+                    else:
+                        t = min(1.0, progress / 0.7)
+                        ease = 1.0 - (1.0 - t) ** 2
+                        x += int(dx * ease)
+                        y += int(dy * ease)
+                else:
+                    lunge = int(math.sin(progress * math.pi) * 20)
+                    y += -lunge if is_player else lunge
 
             card_rect = pygame.Rect(x, y, FIELD_CARD_W, FIELD_CARD_H)
 
@@ -2512,7 +3136,12 @@ class MatchState:
                                     self.valid_target_indices[self.target_cursor] == i)
                 is_selected_target = i in self.selected_targets
 
-            hover = is_player and self.mode == "field" and i == self.field_cursor and e.phase == Phase.ACTIVATE
+            # Browse cursor: gold for player field (zone 1), silver for opp field (zone 2)
+            if is_player:
+                hover = (self.browse_zone == 1 and i == self.field_cursor)
+            else:
+                hover = (self.browse_zone == 2 and i == self._opp_field_cursor
+                         and self.mode != "target" and not self.selecting_targets)
 
             # Draw card using the unified renderer (TCG frame + art + stats)
             r.draw_card(unit, x, y, w=FIELD_CARD_W, h=FIELD_CARD_H, surface=screen)
@@ -2553,9 +3182,12 @@ class MatchState:
                 _draw_aura(screen, card_rect, COLOR_AURA_VALID, self.anim_timer)
 
             if hover and not self.selecting_targets:
-                _draw_aura(screen, card_rect, COLOR_AURA_CURSOR, self.anim_timer)
-                marker = r.fonts.tiny.render("▼", True, (255, 215, 60))
-                screen.blit(marker, (x + FIELD_CARD_W // 2 - marker.get_width() // 2, y - 13))
+                aura_col = COLOR_AURA_CURSOR if is_player else (160, 200, 255)
+                _draw_aura(screen, card_rect, aura_col, self.anim_timer)
+                arrow = "▼" if is_player else "▲"
+                marker = r.fonts.tiny.render(arrow, True, (255, 215, 60) if is_player else (180, 220, 255))
+                my = y - 13 if is_player else y + FIELD_CARD_H + 2
+                screen.blit(marker, (x + FIELD_CARD_W // 2 - marker.get_width() // 2, my))
 
             if in_target_mode and is_cursor_target:
                 lbl = r.fonts.tiny.render("TARGET", True, (255, 100, 100))
@@ -2595,6 +3227,14 @@ class MatchState:
                     flash_surf = pygame.Surface((FIELD_CARD_W, FIELD_CARD_H), pygame.SRCALPHA)
                     flash_surf.fill((255, 120, 40, flash_alpha))
                     screen.blit(flash_surf, card_rect.topleft)
+                    if 0.45 <= progress <= 0.7:
+                        ring_t = (progress - 0.45) / 0.25
+                        ring_r = int(10 + ring_t * 34)
+                        ring_a = int((1.0 - ring_t) * 180)
+                        ring = pygame.Surface((ring_r * 2 + 4, ring_r * 2 + 4), pygame.SRCALPHA)
+                        pygame.draw.circle(ring, (255, 205, 110, ring_a),
+                                           (ring_r + 2, ring_r + 2), ring_r, 3)
+                        screen.blit(ring, (cx_u - ring_r - 2, cy_u - ring_r - 2))
                     # Slash mark pointing forward
                     if peak > 0.2:
                         slash_col = (255, 200, 80)
@@ -2675,45 +3315,10 @@ class MatchState:
                 screen.blit(lbl, lbl_rect)
 
     def _mini_card_surf(self, r, card, w, h):
-        """Render a mini hand-card to a surface using the same style as _draw_hand."""
+        """Render a card to a surface using the same draw_card() path as the hand,
+        so the flying animation looks identical to the card that lands in hand."""
         surf = pygame.Surface((w, h), pygame.SRCALPHA)
-        sx_scale = w / MINI_W
-        sy_scale = h / MINI_H
-
-        bg = (45, 40, 55)
-        pygame.draw.rect(surf, bg, (0, 0, w, h), border_radius=5)
-        pygame.draw.rect(surf, (100, 90, 60), (0, 0, w, h), 2, border_radius=5)
-
-        cost_cx = int(13 * sx_scale)
-        cost_cy = int(13 * sy_scale)
-        gem_r = max(4, int(10 * min(sx_scale, sy_scale)))
-        pygame.draw.circle(surf, (0, 0, 0), (cost_cx + 1, cost_cy + 1), gem_r)
-        pygame.draw.circle(surf, COLOR_MANA_GEM, (cost_cx, cost_cy), gem_r)
-        pygame.draw.circle(surf, (255, 240, 150), (cost_cx - 2, cost_cy - 2), max(2, gem_r // 2))
-        cost_s = r.fonts.stat.render(str(card.cost), True, (255, 255, 255))
-        surf.blit(cost_s, (cost_cx - cost_s.get_width() // 2, cost_cy - cost_s.get_height() // 2))
-
-        name = card.name[:9] + ".." if len(card.name) > 10 else card.name
-        surf.blit(r.fonts.tiny.render(name, True, (220, 220, 220)), (int(22 * sx_scale), int(5 * sy_scale)))
-
-        type_colors = {"UNIT": (150, 80, 80), "SUPPORT": (80, 150, 150), "RELIC": (150, 120, 50)}
-        art_color = type_colors.get(card.card_type.name, (80, 80, 80))
-        art_x, art_y = int(4 * sx_scale), int(22 * sy_scale)
-        art_w, art_h = w - int(8 * sx_scale), int(30 * sy_scale)
-        pygame.draw.rect(surf, art_color, (art_x, art_y, art_w, art_h), border_radius=2)
-
-        type_txt = r.fonts.tiny.render(card.card_type.name, True, (200, 200, 200))
-        surf.blit(type_txt, (w // 2 - type_txt.get_width() // 2, int(54 * sy_scale)))
-
-        if card.card_type.name == "UNIT":
-            atk_txt = r.fonts.tiny.render(f"{card.base_attack}", True, COLOR_ATK_RED)
-            def_txt = r.fonts.tiny.render(f"{card.base_defense}", True, COLOR_DEF_BLUE)
-            slash = r.fonts.tiny.render("/", True, COLOR_TEXT_DIM)
-            bx, by = int(6 * sx_scale), h - int(16 * sy_scale)
-            surf.blit(atk_txt, (bx, by))
-            surf.blit(slash, (bx + atk_txt.get_width(), by))
-            surf.blit(def_txt, (bx + atk_txt.get_width() + slash.get_width() + 2, by))
-
+        r.draw_card(card, 0, 0, w=w, h=h, surface=surf)
         return surf
 
     def _draw_hand(self, screen, r, hand, y_base, is_player, sx, sy):
@@ -2729,35 +3334,58 @@ class MatchState:
             id(entry["card"]) for entry in self._pending_draw_anims
             if entry.get("for") == "player" and entry["card"] is not None
         }
-        animating = {id(a.card) for a in self._card_anims if a.type == "draw_initial"} | _pending_ids
+        animating = {id(a.card) for a in self._card_anims if a.type in ("draw_initial", "draw", "field_to_hand")} | _pending_ids
 
         for i, card in enumerate(hand):
             if id(card) in animating:
                 continue
             x = start_x + i * spacing + sx
             y = y_base + sy
-            hover = is_player and i == self.hand_cursor and self.engine.phase == Phase.DEVELOP
+            hover = is_player and i == self.hand_cursor and self.browse_zone == 0
             if hover:
                 y -= 14
+            draw_x, draw_y = x, y
+            draw_w, draw_h = MINI_W, MINI_H
+            if hover:
+                scale = 1.08
+                draw_w = int(MINI_W * scale)
+                draw_h = int(MINI_H * scale)
+                draw_x = x - (draw_w - MINI_W) // 2
+                draw_y = y - (draw_h - MINI_H) // 2 - 2
+
+            # Green "can play" glow behind affordable cards (player only, during deploy)
+            if is_player and self.engine and self.engine.phase == Phase.DEVELOP:
+                can_play = self.engine.players[0].coins >= card.cost
+                if can_play:
+                    glow_pulse = (math.sin(self.anim_timer * 0.10 + i * 0.8) + 1) * 0.5
+                    glow_a = int(18 + glow_pulse * 22)
+                    draw_rect_alpha(screen, (60, 200, 80, glow_a),
+                                    (draw_x - 3, draw_y - 3, draw_w + 6, draw_h + 6), border_radius=6)
+                    pygame.draw.rect(screen, (60, 180, 70),
+                                     (draw_x - 1, draw_y - 1, draw_w + 2, draw_h + 2), 1, border_radius=4)
+
+            shadow_a = 90 if hover else 55
+            draw_rect_alpha(screen, (0, 0, 0, shadow_a),
+                            (draw_x + 2, draw_y + 3, draw_w, draw_h), border_radius=6)
 
             # Use standard draw_card() for consistent rendering (art, name, cost, stats)
-            r.draw_card(card, x, y, MINI_W, MINI_H, hover=hover, surface=screen)
+            r.draw_card(card, draw_x, draw_y, draw_w, draw_h, hover=hover, surface=screen)
 
             # Dim un-affordable cards
             if is_player and self.engine.players[0].coins < card.cost:
-                dim = pygame.Surface((MINI_W, MINI_H), pygame.SRCALPHA)
+                dim = pygame.Surface((draw_w, draw_h), pygame.SRCALPHA)
                 dim.fill((0, 0, 0, 90))
-                screen.blit(dim, (x, y))
+                screen.blit(dim, (draw_x, draw_y))
 
             if hover and is_player:
-                self._draw_hand_tooltip(screen, r, card, x, y)
+                self._draw_hand_tooltip(screen, r, card, draw_x, draw_y)
 
     # Short prefix per trigger type for the compact hover tooltip
     _TRIGGER_SHORT = {
         "ATTACK": "Atk", "DEFEND": "Def", "ABILITY": "Abil", "GRUDGE": "Grudge",
         "RUSH": "Rush", "SURVIVOR": "Surv", "LOOT": "Loot", "ENTER": "Enter",
         "DEATH": "Death", "HARVEST": "Harv", "CLOSURE": "EndPh",
-        "START_TURN": "TurnSt", "RELIC": "Relic", "NONE": "",
+        "START_TURN": "TurnSt", "NONE": "",
     }
 
     def _draw_hand_tooltip(self, screen, r, card, cx, cy):
@@ -2795,17 +3423,29 @@ class MatchState:
     def _draw_opp_hand(self, screen, r, count, y_base, sx, sy):
         if count == 0:
             return
-        spacing = min(35, (SCREEN_WIDTH - 100) // max(count, 1))
+        spacing = min(32, (SCREEN_WIDTH - 100) // max(count, 1))
         total_w = count * spacing
         start_x = (SCREEN_WIDTH - total_w) // 2
+        center_idx = (count - 1) / 2.0
         for i in range(count):
-            x, y = start_x + i * spacing + sx, y_base + sy
+            fan = i - center_idx
+            y_off = int(abs(fan) * 1.4)
+            x, y = start_x + i * spacing + sx, y_base + sy + y_off
             card_rect = pygame.Rect(x, y, 30, 40)
-            pygame.draw.rect(screen, (60, 45, 35), card_rect, border_radius=3)
-            pygame.draw.rect(screen, (90, 70, 50), card_rect, 1, border_radius=3)
-            pygame.draw.rect(screen, (80, 60, 45), (x + 4, y + 4, 22, 32), border_radius=2)
-            pygame.draw.circle(screen, (120, 90, 50), (x + 15, y + 20), 6)
-            pygame.draw.circle(screen, (160, 130, 70), (x + 14, y + 19), 3)
+            draw_rect_alpha(screen, (0, 0, 0, 95), (x + 1, y + 2, 30, 40), border_radius=4)
+            pygame.draw.rect(screen, (52, 38, 30), card_rect, border_radius=4)
+            pygame.draw.rect(screen, (105, 82, 58), card_rect, 1, border_radius=4)
+            pygame.draw.rect(screen, (72, 54, 40), (x + 4, y + 4, 22, 32), border_radius=3)
+            pygame.draw.circle(screen, (126, 96, 58), (x + 15, y + 20), 6)
+            pygame.draw.circle(screen, (170, 140, 86), (x + 14, y + 19), 3)
+
+        hand_txt = r.fonts.tiny.render(f"Opponent hand: {count}", True, (150, 130, 95))
+        tx = SCREEN_WIDTH // 2 - hand_txt.get_width() // 2
+        ty = y_base + sy + 45
+        draw_rect_alpha(screen, (0, 0, 0, 100),
+                        (tx - 8, ty - 2, hand_txt.get_width() + 16, hand_txt.get_height() + 4),
+                        border_radius=4)
+        screen.blit(hand_txt, (tx, ty))
 
     def _draw_phase_bar(self, screen, r, phase, sx, sy):
         bar_w, bar_h = 260, 24
@@ -2817,15 +3457,62 @@ class MatchState:
 
         phases = [Phase.COLLECT, Phase.DEVELOP, Phase.ACTIVATE, Phase.END]
         seg_w = bar_w // len(phases)
+        pulse = (math.sin(self.anim_timer * 0.08) + 1) * 0.5   # 0..1
         for i, ph in enumerate(phases):
             px = bar_x + i * seg_w
             is_active = (ph == phase)
             color = COLOR_HIGHLIGHT if is_active else COLOR_PHASE_DIM
             name = PHASE_NAMES.get(ph, "?")
             txt = r.fonts.tiny.render(name, True, color)
-            screen.blit(txt, (px + seg_w // 2 - txt.get_width() // 2, bar_y + 5))
             if is_active:
+                fill_a = int(24 + pulse * 20)
+                draw_rect_alpha(screen, (180, 145, 60, fill_a),
+                                (px + 3, bar_y + 3, seg_w - 6, bar_h - 6), border_radius=9)
+                # Subtle scale pulse on active segment
+                scale = 1.0 + pulse * 0.08
+                tw = int(txt.get_width() * scale)
+                th = int(txt.get_height() * scale)
+                if tw > 0 and th > 0:
+                    txt = pygame.transform.smoothscale(txt, (tw, th))
+                cx = px + seg_w // 2
+                screen.blit(txt, (cx - txt.get_width() // 2, bar_y + 5 - (txt.get_height() - 14) // 2))
                 pygame.draw.rect(screen, COLOR_HIGHLIGHT, (px + 5, bar_y + bar_h - 3, seg_w - 10, 2))
+            else:
+                screen.blit(txt, (px + seg_w // 2 - txt.get_width() // 2, bar_y + 5))
+
+        # Turn counter — small label to the left of the phase bar
+        if self.engine:
+            turn_txt = r.fonts.tiny.render(f"T{self.engine.turn_number}", True, (140, 120, 90))
+            screen.blit(turn_txt, (bar_x - turn_txt.get_width() - 6,
+                                   bar_y + bar_h // 2 - turn_txt.get_height() // 2))
+
+    def _draw_status_ribbon(self, screen, r, engine, sx, sy):
+        if not engine:
+            return
+        player_turn = (engine.active_player_idx == 0)
+        actor = "YOUR TURN" if player_turn else f"{self.opp_name.upper()} TURN"
+        phase = PHASE_NAMES.get(engine.phase, "?")
+        info = f"{actor}  |  {phase}"
+
+        if self.selecting_targets or self.selecting_own_targets or self.selecting_hand_targets:
+            info += "  |  CHOOSING TARGETS"
+        elif self._card_anims or self._current_anim is not None:
+            info += "  |  RESOLVING"
+
+        txt_col = (240, 220, 160) if player_turn else (220, 185, 150)
+        txt = r.fonts.tiny.render(info, True, txt_col)
+        rx = SCREEN_WIDTH // 2 - txt.get_width() // 2 + sx
+        ry = DIVIDER_Y - 34 + sy
+
+        glow_a = 24 + int((math.sin(self.anim_timer * 0.08) + 1) * 0.5 * 24)
+        glow_col = (190, 150, 65, glow_a) if player_turn else (180, 100, 70, glow_a)
+        draw_rect_alpha(screen, glow_col,
+                        (rx - 10, ry - 2, txt.get_width() + 20, txt.get_height() + 4),
+                        border_radius=6)
+        draw_rect_alpha(screen, (0, 0, 0, 145),
+                        (rx - 8, ry - 1, txt.get_width() + 16, txt.get_height() + 2),
+                        border_radius=6)
+        screen.blit(txt, (rx, ry))
 
     def _draw_end_phase_button(self, screen, r, phase, sx, sy):
         if phase not in (Phase.DEVELOP, Phase.ACTIVATE):
@@ -2841,16 +3528,18 @@ class MatchState:
         self.end_phase_btn_rect = pygame.Rect(btn_x, btn_y, btn_w, btn_h)
 
         t = self.anim_timer / 300.0
-        pulse = (math.sin(t * 2) + 1) * 0.5
-        glow_a = int(15 + pulse * 20)
-        draw_rect_alpha(screen, (56, 189, 248, glow_a),
-                        (btn_x - 3, btn_y - 3, btn_w + 6, btn_h + 6), border_radius=16)
-        draw_rect_alpha(screen, (30, 60, 80, 220), (btn_x, btn_y, btn_w, btn_h), border_radius=14)
-        pygame.draw.rect(screen, COLOR_HIGHLIGHT, (btn_x, btn_y, btn_w, btn_h), 1, border_radius=14)
+        pulse = (math.sin(t * 2.5) + 1) * 0.5
+        glow_a = int(25 + pulse * 40)
+        # Gold pulse glow for player's turn
+        draw_rect_alpha(screen, (220, 170, 40, glow_a),
+                        (btn_x - 4, btn_y - 4, btn_w + 8, btn_h + 8), border_radius=16)
+        draw_rect_alpha(screen, (40, 30, 10, 220), (btn_x, btn_y, btn_w, btn_h), border_radius=14)
+        gold_border = (int(180 + pulse * 75), int(140 + pulse * 60), int(20 + pulse * 30))
+        pygame.draw.rect(screen, gold_border, (btn_x, btn_y, btn_w, btn_h), 1, border_radius=14)
 
         txt = r.fonts.tiny.render(label, True, (200, 230, 255))
         screen.blit(txt, (btn_x + btn_w // 2 - txt.get_width() // 2, btn_y + 7))
-        key_txt = r.fonts.tiny.render("[Space]", True, (100, 150, 180))
+        key_txt = r.fonts.tiny.render("[Space/Start]", True, (100, 150, 180))
         screen.blit(key_txt, (btn_x + btn_w // 2 - key_txt.get_width() // 2, btn_y + btn_h + 2))
 
     def _draw_event_popup(self, screen, r):
@@ -2864,12 +3553,13 @@ class MatchState:
                 return
             anim   = popup.get("anim", "info")
             color  = EVENT_ANIM_COLORS.get(anim, (200, 180, 140))
-            # Fade in for first 10 frames, full for mid, fade out for last 10
-            t = self.popup_min_timer   # 60 → 0
-            if t > 50:
-                alpha = int((60 - t) / 10.0 * 255)
-            elif t < 10:
-                alpha = int(t / 10.0 * 255)
+            # Fade in/out using scaled popup timing.
+            t = self.popup_min_timer
+            fade_frames = max(1, _mframes(10))
+            if t > EVENT_POPUP_BASE_FRAMES - fade_frames:
+                alpha = int((EVENT_POPUP_BASE_FRAMES - t) / max(1.0, float(fade_frames)) * 255)
+            elif t < fade_frames:
+                alpha = int(t / max(1.0, float(fade_frames)) * 255)
             else:
                 alpha = 255
             alpha = max(0, min(255, alpha))
@@ -2893,17 +3583,36 @@ class MatchState:
         box_w   = SCREEN_WIDTH - 80
         box_h   = max(88, len(shown) * line_h + 58)
         box_x   = (SCREEN_WIDTH - box_w) // 2
-        box_y   = SCREEN_HEIGHT // 2 - box_h // 2 - 20
+        target_y = SCREEN_HEIGHT // 2 - box_h // 2 - 20
+
+        # Slide-in from top with scaled animation timing.
+        elapsed = max(0, EVENT_POPUP_BASE_FRAMES - self.popup_min_timer)
+        slide_t = min(1.0, elapsed / float(max(1, _mframes(8))))
+        slide_t_eased = 1.0 - (1.0 - slide_t) ** 2  # ease-out quadratic
+        box_y = int((-box_h - 20) + (target_y - (-box_h - 20)) * slide_t_eased)
 
         overlay = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
-        overlay.fill((0, 0, 0, 110))
+        overlay.fill((8, 4, 2, 100))
         screen.blit(overlay, (0, 0))
 
-        draw_rect_alpha(screen, (15, 10, 8, 238), (box_x, box_y, box_w, box_h), border_radius=10)
-        pygame.draw.rect(screen, accent, (box_x, box_y, box_w, box_h), 2, border_radius=10)
+        # Parchment background with gradient
+        bg_surf = pygame.Surface((box_w, box_h), pygame.SRCALPHA)
+        for y_off in range(box_h):
+            t_g = y_off / max(box_h - 1, 1)
+            c = (int(52 - t_g * 20), int(36 - t_g * 16), int(16 - t_g * 8), 235)
+            pygame.draw.line(bg_surf, c, (0, y_off), (box_w, y_off))
+        bg_mask = pygame.Surface((box_w, box_h), pygame.SRCALPHA)
+        pygame.draw.rect(bg_mask, (255, 255, 255, 255), (0, 0, box_w, box_h), border_radius=10)
+        bg_surf.blit(bg_mask, (0, 0), special_flags=pygame.BLEND_RGBA_MIN)
+        screen.blit(bg_surf, (box_x, box_y))
 
-        # Coloured title bar
-        draw_rect_alpha(screen, (*accent, 55), (box_x + 2, box_y + 2, box_w - 4, 22), border_radius=8)
+        # Gold border + inner border
+        pygame.draw.rect(screen, (185, 150, 72), (box_x, box_y, box_w, box_h), 2, border_radius=10)
+        pygame.draw.rect(screen, (140, 112, 55), (box_x + 3, box_y + 3, box_w - 6, box_h - 6), 1, border_radius=8)
+
+        # Amber header stripe
+        draw_rect_alpha(screen, (68, 48, 22, 200), (box_x + 2, box_y + 2, box_w - 4, 24), border_radius=8)
+        draw_rect_alpha(screen, (*accent, 70), (box_x + 2, box_y + 2, box_w - 4, 24), border_radius=8)
         hdr = r.fonts.stat.render(label, True, accent)
         screen.blit(hdr, (box_x + 12, box_y + 4))
 
@@ -2915,32 +3624,19 @@ class MatchState:
 
         # Show "continue" hint only after the minimum display time
         if self.popup_min_timer > 0:
-            # Show a countdown bar instead
-            bar_w = int((1.0 - self.popup_min_timer / 60) * (box_w - 28))
+            # Progress bar + skip hint during countdown
+            bar_w = int((1.0 - self.popup_min_timer / max(1, EVENT_POPUP_BASE_FRAMES)) * (box_w - 28))
             bar_rect = pygame.Rect(box_x + 14, box_y + box_h - 10, bar_w, 4)
             pygame.draw.rect(screen, (*accent, 180), bar_rect, border_radius=2)
-            wait_txt = r.fonts.tiny.render("...", True, (100, 90, 70))
-            screen.blit(wait_txt, (box_x + box_w - 28, box_y + box_h - 18))
+            skip_txt = r.fonts.tiny.render("[B] Skip Anim", True, (120, 105, 80))
+            screen.blit(skip_txt, (box_x + box_w - skip_txt.get_width() - 10, box_y + box_h - 18))
         else:
-            t   = pygame.time.get_ticks() / 400.0
+            t = _mticks() / 400.0
             hint_alpha = int((math.sin(t) * 0.35 + 0.65) * 210)
             hint = r.fonts.tiny.render("[A] Continue", True, (160, 145, 115))
             hint_s = hint.copy()
             hint_s.set_alpha(hint_alpha)
             screen.blit(hint_s, (box_x + box_w - hint.get_width() - 14, box_y + box_h - 18))
-
-    def _draw_field_relics(self, screen, r, relics, relic_y, sx, sy):
-        """Draw the relic zone using proper TCG portrait cards (63.5 × 88.9 mm ratio)."""
-        if not relics:
-            return
-        count = len(relics)
-        spacing = min(RELIC_FIELD_W + 8, (SCREEN_WIDTH - 100) // max(count, 1))
-        total_w = count * spacing
-        start_x = (SCREEN_WIDTH - total_w) // 2
-        for i, relic in enumerate(relics):
-            x = start_x + i * spacing + sx
-            y = relic_y + sy
-            r.draw_card(relic, x, y, w=RELIC_FIELD_W, h=RELIC_FIELD_H, surface=screen)
 
     def _draw_combat_log(self, screen, r):
         if not self.engine.combat_log:
@@ -3118,20 +3814,52 @@ class MatchState:
         screen.blit(hint, (SCREEN_WIDTH // 2 - hint.get_width() // 2, SCREEN_HEIGHT // 2 + 40))
 
     def _draw_controls_hint(self, screen, r, phase):
+        _zone_labels = ["Hand", "Your Field", "Opp Field"]
+        zone_label = _zone_labels[self.browse_zone] if 0 <= self.browse_zone <= 2 else "Field"
         if phase == Phase.DEVELOP:
-            txt = "Click card / D-Pad: Browse | A: View | Space: End Deploy"
+            txt = f"↑↓ Zone ({zone_label}) | ←→ Card | A: View/Play | Space: End Deploy"
         elif phase == Phase.ACTIVATE:
             if self.mode == "target":
-                txt = "Click unit / D-Pad: Target | A: Confirm | B: Cancel"
+                txt = "←→ Target | A: Attack | B: Cancel"
             elif self.selecting_targets:
-                txt = "Click / D-Pad: Select | A: Pick | B: Undo | Start: Confirm"
+                txt = "←→ Select | A: Pick | B: Undo | Start: Confirm"
             else:
-                txt = "Click unit / D-Pad | A: Actions | Space: End Turn"
+                txt = f"↑↓ Zone ({zone_label}) | ←→ Card | A: Act/Inspect | B: Skip Anim | Space: End Turn"
         else:
             txt = ""
         if txt:
             surf = r.fonts.tiny.render(txt, True, COLOR_TEXT_DIM)
-            bg_w = surf.get_width() + 16
+            bg_w = surf.get_width() + 20
+            bg_h = surf.get_height() + 6
             draw_rect_alpha(screen, (0, 0, 0, 100),
-                            (SCREEN_WIDTH // 2 - bg_w // 2, SCREEN_HEIGHT - 16, bg_w, 14), border_radius=4)
-            screen.blit(surf, (SCREEN_WIDTH // 2 - surf.get_width() // 2, SCREEN_HEIGHT - 14))
+                            (SCREEN_WIDTH // 2 - bg_w // 2, SCREEN_HEIGHT - bg_h - 4, bg_w, bg_h), border_radius=5)
+            screen.blit(surf, (SCREEN_WIDTH // 2 - surf.get_width() // 2, SCREEN_HEIGHT - surf.get_height() - 7))
+
+    def _draw_your_turn_banner(self, screen, r):
+        """Fade-in/out 'YOUR TURN' gold banner for 2 seconds after AI ends turn."""
+        t = self._your_turn_timer
+        fade_in = max(1, _mframes(20))
+        fade_out = max(1, _mframes(30))
+        if t > YOUR_TURN_BANNER_FRAMES - fade_in:
+            alpha = int((YOUR_TURN_BANNER_FRAMES - t) / float(fade_in) * 255)
+        elif t < fade_out:
+            alpha = int(t / float(fade_out) * 255)
+        else:
+            alpha = 255
+        alpha = max(0, min(255, alpha))
+
+        gold = (255, 210, 60)
+        title = r.fonts.large_title.render("YOUR TURN", True, gold)
+        # Slight scale pulse
+        scale = 1.0 + math.sin((YOUR_TURN_BANNER_FRAMES - t) * 0.12) * 0.03
+        sw = int(title.get_width() * scale)
+        sh = int(title.get_height() * scale)
+        if sw > 0 and sh > 0:
+            scaled = pygame.transform.smoothscale(title, (sw, sh))
+            scaled.set_alpha(alpha)
+            tx = SCREEN_WIDTH // 2 - sw // 2
+            ty = SCREEN_HEIGHT // 2 - sh // 2
+            # Dark backing strip
+            draw_rect_alpha(screen, (0, 0, 0, int(alpha * 0.55)),
+                            (tx - 20, ty - 8, sw + 40, sh + 16), border_radius=10)
+            screen.blit(scaled, (tx, ty))

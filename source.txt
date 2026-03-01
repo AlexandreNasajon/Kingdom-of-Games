@@ -1,0 +1,27 @@
+def eff_look_top_add_hand(look=1, add=1):
+    def fn(game, source, controller, **kwargs):
+        if not controller.deck: return
+        available = min(len(controller.deck), look)
+        top_cards = list(controller.deck[:available])
+        if not top_cards: return
+        pidx = _pidx(game, controller)
+        def _apply(chosen):
+            added = []
+            for c in chosen:
+                if c in controller.deck:
+                    controller.deck.remove(c)
+                    controller.hand.append(c)
+                    added.append(c)
+            # Remaining top cards go to the bottom
+            rest = [c for c in top_cards if c not in added and c in controller.deck]
+            for c in rest:
+                controller.deck.remove(c)
+                controller.deck.append(c)
+            game.log("LOOK_ADD", {"look": look, "add": add, "added": [c.name for c in added]})
+        if pidx == 0:
+            _request_choice(game, "target_deck", top_cards, add,
+                            f"Look at top {look}: choose {add} to add to hand", _apply)
+        else:
+            to_add = random.sample(top_cards, min(len(top_cards), add))
+            _apply(to_add)
+    return fn

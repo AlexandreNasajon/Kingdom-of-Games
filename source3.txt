@@ -1,0 +1,8 @@
+def eff_mill(n: int):
+    def fn(game, source, controller, **kwargs):
+        for _ in range(n):
+            if controller.deck:
+                card = controller.deck.pop(0)
+                controller.graveyard.append(card)
+                game.log("MILL", {"player": controller.name, "card": card.name})
+    return fn

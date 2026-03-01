@@ -1,0 +1,3 @@
+Card: Oblivion Behemoth
+Effects: [<TriggerType.ENTER: 'enter'>]
+Log after: ['Player draws a card. (+2 coins)', 'Player deploys Oblivion Behemoth (3/3)']

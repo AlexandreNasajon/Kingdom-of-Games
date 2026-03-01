@@ -3,7 +3,7 @@ import copy
 from dataclasses import dataclass, field
 from typing import List, Optional, Dict, Tuple, Callable, Any
 from enums import CardType, Phase, StatusEffect, TriggerType, PassiveEffect, Zone
-from cards import CardTemplate, CardInstance
+from cards import CardTemplate, CardInstance, ALL_CARDS
 
 
 @dataclass
@@ -24,6 +24,8 @@ class ChoiceRequest:
         List of ``CardInstance`` objects the player can choose from.
     count:
         Number of cards the player must (or may) select.
+    min_count:
+        Minimum number of selections required. ``0`` means optional / "up to".
     prompt:
         Human-readable instruction shown in the UI.
     callback:
@@ -34,6 +36,7 @@ class ChoiceRequest:
     kind: str
     candidates: list
     count: int
+    min_count: int
     prompt: str
     callback: Any  # Callable[[list], None]
     optional: bool = False
@@ -164,11 +167,21 @@ class MatchEngine:
             PlayerState(name=p0_name, index=0),
             PlayerState(name=p1_name, index=1),
         ]
-        for tmpl in p0_deck:
+        # Relics are retired from match gameplay; strip them from both decks.
+        p0_clean = [t for t in p0_deck if getattr(t, "card_type", None) != CardType.RELIC]
+        p1_clean = [t for t in p1_deck if getattr(t, "card_type", None) != CardType.RELIC]
+        fallback_pool = [t for t in ALL_CARDS if getattr(t, "card_type", None) != CardType.RELIC]
+        if fallback_pool:
+            while len(p0_clean) < 10:
+                p0_clean.append(random.choice(fallback_pool))
+            while len(p1_clean) < 10:
+                p1_clean.append(random.choice(fallback_pool))
+
+        for tmpl in p0_clean:
             inst = tmpl.instantiate()
             inst.owner_index = 0
             self.players[0].deck.append(inst)
-        for tmpl in p1_deck:
+        for tmpl in p1_clean:
             inst = tmpl.instantiate()
             inst.owner_index = 1
             self.players[1].deck.append(inst)
@@ -176,7 +189,9 @@ class MatchEngine:
         random.shuffle(self.players[0].deck)
         random.shuffle(self.players[1].deck)
 
-        self.players[0].draw(5)
+        # Player 0 draws 4 here; do_collect_phase() adds 1 more → 5 cards total on turn 1.
+        # Player 1 draws 6 here (their collect phase hasn't run yet) → 6 cards.
+        self.players[0].draw(4)
         self.players[1].draw(6)
 
         self.active_player_idx = 0
@@ -381,11 +396,10 @@ class MatchEngine:
             if drawn:
                 self._add_combat_msg(f"{p.name} draws a card. (+2 coins)")
         else:
-            self.game_over = True
-            self.winner = 1 - p.index
-            self._add_log("DECK_OUT_DRAW", {"loser": p.name})
-            self._add_combat_msg(f"{p.name} cannot draw! Deck out!")
-            return
+            # Deck is empty — skip the draw but do NOT end the game.
+            # A player only loses by deck-out when a mandatory draw effect fires
+            # and there is genuinely nothing left to draw.
+            self._add_combat_msg(f"{p.name}'s deck is empty. Skipping draw.")
 
         self._fire_trigger(p, TriggerType.HARVEST)
 
@@ -422,9 +436,9 @@ class MatchEngine:
             self._fire_trigger_card(p, card, TriggerType.ENTER)
             p.graveyard.append(card)
         elif card.card_type == CardType.RELIC:
-            p.field_relics.append(card)
-            self._add_combat_msg(f"{p.name} places relic {card.name}")
-            self._fire_trigger_card(p, card, TriggerType.ENTER)
+            # Safety path for legacy saves/decks: relics are no longer playable.
+            self._add_combat_msg(f"{card.name} is retired and cannot be played.")
+            p.graveyard.append(card)
 
         self.check_lethal()
         return True
@@ -480,6 +494,13 @@ class MatchEngine:
         result = CombatResult(attacker=attacker, defender=defender)
 
         self._add_combat_msg(f"{attacker.name} ({a_atk} ATK) attacks {defender.name} ({d_def} DEF)")
+
+        # 0 ATK units can attack (triggering ATTACK effects) but deal no damage —
+        # no clash, no destruction, not even against a 0 DEF defender.
+        if a_atk == 0:
+            self._add_combat_msg(f"{attacker.name} has 0 ATK — attack deals no damage.")
+            self.check_lethal()
+            return result
 
         if a_atk == d_def:
             if not attacker.has_passive(PassiveEffect.TENACITY):
@@ -612,8 +633,6 @@ class MatchEngine:
     def _fire_trigger(self, player, trigger_type):
         for u in list(player.field_units):
             self._fire_trigger_card(player, u, trigger_type)
-        for r in list(player.field_relics):
-            self._fire_trigger_card(player, r, trigger_type)
 
     def _fire_trigger_card(self, player, card, trigger_type):
         for eff in card.effects:
@@ -631,12 +650,16 @@ class MatchEngine:
             # For human (pidx == 0): leave it set — MatchState will intercept.
             if self.pending_choice is not None:
                 pidx = 0 if self.players[0] is player else 1
-                if pidx != 0:  # AI auto-resolve
-                    req = self.pending_choice
-                    self.pending_choice = None
-                    cands = req.candidates
-                    if cands:
-                        chosen = self._ai_choose(cands, req.count, req.prefer, req.kind)
+                if pidx != 0:  # AI auto-resolve — loop to handle chained choices
+                    while self.pending_choice is not None:
+                        req = self.pending_choice
+                        self.pending_choice = None
+                        cands = req.candidates
+                        choose_n = min(req.count, len(cands))
+                        if choose_n <= 0:
+                            chosen = []
+                        else:
+                            chosen = self._ai_choose(cands, choose_n, req.prefer, req.kind)
                         try:
                             req.callback(chosen)
                         except Exception as exc:
@@ -652,7 +675,10 @@ class MatchEngine:
         for p in self.players:
             for u in list(p.field_units):
                 effective_def = u.current_defense - u.damage_taken
-                if effective_def <= 0:
+                # A unit only dies if actual damage was dealt (damage_taken > 0)
+                # OR if stat-reduction (burn/poison/counters) pushed current_defense negative.
+                # Units that simply start with 0 DEF must not auto-die on field entry.
+                if effective_def <= 0 and (u.damage_taken > 0 or u.current_defense < 0):
                     self.destroy_unit(p, u)
 
 

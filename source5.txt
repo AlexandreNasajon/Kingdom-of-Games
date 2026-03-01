@@ -1,0 +1,22 @@
+def eff_search_reserve_hand(subtype=None, cost_max=100):
+    def fn(game, source, controller, **kwargs):
+        cands = list(controller.reserve)
+        if subtype:
+            cands = [c for c in cands if c.subtype == subtype]
+        if cost_max < 100:
+            cands = [c for c in cands if c.cost <= cost_max]
+        if not cands: return
+        pidx = _pidx(game, controller)
+        def _apply(chosen):
+            card = chosen[0]
+            if card in controller.reserve:
+                controller.reserve.remove(card)
+                controller.hand.append(card)
+            game.log("SEARCH_RESERVE", {"player": controller.name, "card": card.name})
+        if pidx == 0:
+            sub_label = subtype.name.title() if subtype else "any"
+            _request_choice(game, "target_reserve", cands, 1,
+                            f"Reveal a {sub_label} from your reserve — add to hand", _apply)
+        else:
+            _apply([random.choice(cands)])
+    return fn
